@@ -372,7 +372,7 @@ class BillingInvoicePrintFlowTest extends TestCase
         $this->assertRegExp('/soa-payment-note-amount[^>]*--soa-payment-note-amount-left:\s*280px/', $soaPrint->getContent());
         $soaPrint->assertDontSee('current -= 0.5', false);
         $this->assertRegExp('/PLEASE PAY THIS AMOUNT<\/span><span>PHP 162\.00<\/span>/', $soaPrint->getContent());
-        $this->assertRegExp('/print-field-total_reimbursement[^>]*>50\.00<\/div>/', $soaPrint->getContent());
+        $this->assertRegExp('/print-field-total_reimbursement[^>]*>PHP 50\.00<\/div>/', $soaPrint->getContent());
     }
 
     public function test_soa_print_keeps_each_amount_on_the_same_row_as_its_item()
@@ -472,7 +472,7 @@ class BillingInvoicePrintFlowTest extends TestCase
         $soa->assertStatus(200);
         $this->assertRegExp('/TOTAL INVOICE AMOUNT<\/span><span>PHP 324\.00<\/span>/', $soa->getContent());
         $this->assertRegExp('/PLEASE PAY THIS AMOUNT<\/span><span>PHP 374\.00<\/span>/', $soa->getContent());
-        $this->assertRegExp('/print-field-total_reimbursement[^>]*>50\.00<\/div>/', $soa->getContent());
+        $this->assertRegExp('/print-field-total_reimbursement[^>]*>PHP 50\.00<\/div>/', $soa->getContent());
     }
 
     public function test_billing_invoice_prints_non_zero_zero_rated_sales_and_hides_zero_amount()

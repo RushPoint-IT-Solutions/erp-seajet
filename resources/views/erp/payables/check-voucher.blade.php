@@ -179,11 +179,12 @@
                                 <label class="form-label">Bank</label>
                                 <select name="bank_account_id" class="form-select" required>
                                     @foreach($voucherBanks as $bank)
-                                        @if($bank->is_active && strcasecmp($bank->currency, $voucherRecord->currency ?: 'PHP') === 0)
-                                        <option value="{{ $bank->id }}" {{ (string) old('bank_account_id', $voucherRecord->bank_account_id) === (string) $bank->id ? 'selected' : '' }}>{{ $bank->bank_name }} - {{ $bank->account_no }}</option>
+                                        @if($bank->is_active)
+                                        <option value="{{ $bank->id }}" {{ strcasecmp($bank->currency, $voucherRecord->currency ?: 'PHP') !== 0 ? 'disabled' : '' }} {{ (string) old('bank_account_id', $voucherRecord->bank_account_id) === (string) $bank->id ? 'selected' : '' }}>{{ $bank->bank_name }} - {{ $bank->account_no }} ({{ strtoupper($bank->currency) }}){{ strcasecmp($bank->currency, $voucherRecord->currency ?: 'PHP') !== 0 ? ' - requires '.strtoupper($bank->currency).' voucher' : '' }}</option>
                                         @endif
                                     @endforeach
                                 </select>
+                                <div class="form-text">Select a bank account matching the voucher currency. USD accounts are available for USD vouchers.</div>
                             </div>
                             <div class="mb-3"><label class="form-label">Amount ({{ $voucherRecord->currency }})</label><input type="number" name="amount" class="form-control" step="0.01" min="0.01" value="{{ old('amount', $voucherRecord->amount) }}" required></div>
                             <div class="mb-3"><label class="form-label">Check Number</label><input type="text" name="check_no" class="form-control" maxlength="100" value="{{ old('check_no', $voucherRecord->check_no) }}">

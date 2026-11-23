@@ -11722,6 +11722,9 @@ class ModuleController extends Controller
         $bankAccounts = $this->workbookBankAccounts();
         $selectedBanks = $this->workbookSelectedBanks();
         $rows = $this->workbookReportRows($report, $period);
+        if ($report === 'disbursement') {
+            $activeReport['columns'] = $this->disbursementReportColumns($activeReport['columns'], $rows);
+        }
         $summaryCards = $this->workbookReportSummaryCards();
 
         return view('erp.reports.workbook', compact('reports', 'report', 'activeReport', 'company', 'period', 'rows', 'summaryCards', 'bankAccounts', 'selectedBanks'));
@@ -11754,13 +11757,17 @@ class ModuleController extends Controller
                 ? $definition['subtitle']
                 : 'FOR THE PERIOD ENDED '.strtoupper(date('F t, Y', strtotime($period.'-01')))
                     .(!empty($definition['subtitle']) ? ' - '.$definition['subtitle'] : '');
+            $rows = $this->workbookReportRows($slug, $period);
+            $columns = $slug === 'disbursement'
+                ? $this->disbursementReportColumns($definition['columns'], $rows)
+                : $definition['columns'];
             $sheets[] = [
                 'name' => $definition['label'],
                 'company' => $companyName,
                 'title' => $definition['title'],
                 'period' => $subtitle.' - All amounts in PHP'.(in_array($slug, ['trial-balance', 'soa', 'general-journal'], true) ? ' - '.($this->trialBalanceBank() ?: 'All Banks') : '').($slug === 'disbursement' && $bankLabel !== '' ? ' - '.$bankLabel : ''),
-                'columns' => $definition['columns'],
-                'rows' => $this->workbookReportRows($slug, $period),
+                'columns' => $columns,
+                'rows' => $rows,
             ];
         }
 
@@ -13017,7 +13024,8 @@ class ModuleController extends Controller
                         elseif (strpos($name, 'a/p') !== false || strpos($name, 'accounts payable') !== false) { $key = 'ACCOUNTS PAYABLE- TRADE'; }
                         elseif (strpos($name, 'advance') !== false && strpos($name, 'suppl') !== false) { $key = 'ADVANCES TO SUPPLIERS'; }
                         elseif (strpos($name, 'bank') !== false || strpos($name, 'cash') !== false) { continue; }
-                        else { $key = 'OTHER EXPENSE'; }
+                        else { $key = $this->disbursementExpenseColumn($line); }
+                        if (!isset($ledger[$key])) { $ledger[$key] = 0; }
                         $ledger[$key] += $net;
                     }
                 }
@@ -13033,6 +13041,30 @@ class ModuleController extends Controller
                 ], $ledger);
             })
             ->values()->all();
+    }
+
+    private function disbursementExpenseColumn($line)
+    {
+        $code = trim((string) $line->account_code);
+        $name = trim((string) $line->account_name);
+        return 'EXPENSE: '.($code !== '' ? $code.' - ' : '').($name !== '' ? $name : 'Unspecified account');
+    }
+
+    private function disbursementReportColumns(array $columns, array $rows)
+    {
+        // Replace the catch-all column with the actual ledger account titles.
+        $columns = array_values(array_diff($columns, ['OTHER EXPENSE']));
+        $expenses = [];
+        foreach ($rows as $row) {
+            foreach (array_keys($row) as $column) {
+                if (strpos($column, 'EXPENSE: ') === 0) {
+                    $expenses[$column] = true;
+                }
+            }
+        }
+        $expenses = array_keys($expenses);
+        sort($expenses, SORT_NATURAL | SORT_FLAG_CASE);
+        return array_merge($columns, $expenses);
     }
 
     private function paymentReportColumns()

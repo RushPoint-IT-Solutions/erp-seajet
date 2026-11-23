@@ -200,6 +200,38 @@ class DisbursementWorkbookTest extends TestCase
         $this->assertEquals(6600, $row['ACCOUNTS PAYABLE- TRADE']);
     }
 
+    public function test_expense_account_columns_are_distinct_sorted_and_exported()
+    {
+        $controller = app(ModuleController::class);
+        $expenseColumn = new \ReflectionMethod(ModuleController::class, 'disbursementExpenseColumn');
+        $expenseColumn->setAccessible(true);
+        $columnsMethod = new \ReflectionMethod(ModuleController::class, 'disbursementReportColumns');
+        $columnsMethod->setAccessible(true);
+        $rent = $expenseColumn->invoke($controller, (object) ['account_code' => '6100', 'account_name' => 'Rent']);
+        $utilities = $expenseColumn->invoke($controller, (object) ['account_code' => '6200', 'account_name' => 'Utilities']);
+        $this->assertNotSame($rent, $utilities);
+        $rows = [
+            ['CV#' => '88916', $utilities => 1200, $rent => 3000],
+            ['CV#' => '88917', $rent => 500],
+        ];
+        $columns = $columnsMethod->invoke($controller, ['CV#', 'OTHER EXPENSE'], $rows);
+        $this->assertSame(['CV#', 'EXPENSE: 6100 - Rent', 'EXPENSE: 6200 - Utilities'], $columns);
+        $path = app(XlsxReportExporter::class)->create([['columns' => $columns, 'rows' => $rows]]);
+        try {
+            $zip = new \ZipArchive();
+            $this->assertTrue($zip->open($path) === true);
+            $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $zip->close();
+            $this->assertContains('EXPENSE: 6100 - Rent', $xml);
+            $this->assertContains('EXPENSE: 6200 - Utilities', $xml);
+            $this->assertContains('3000', $xml);
+            $this->assertContains('1200', $xml);
+            $this->assertNotContains('OTHER EXPENSE', $xml);
+        } finally {
+            unlink($path);
+        }
+    }
+
     private function rows()
     {
         $method = new \ReflectionMethod(ModuleController::class, 'disbursementWorkbookRows');

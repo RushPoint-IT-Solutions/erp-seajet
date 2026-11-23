@@ -296,7 +296,7 @@
         <div class="soa-payment-note-line soa-payment-note-small" style="left: {{ $paymentNoteLeft }}px; top: {{ $paymentNoteTop + ($paymentNoteLineStep * 4) + 3 }}px; width: {{ $paymentNoteWidth }}px; font-size: {{ $paymentNoteSmallFontSize }}px; font-style: italic">
             PLEASE DO NOT DEDUCT 2% WITHHOLDING TAX ON REIMBURSEMENT CHARGES.
         </div>
-        <div class="print-field fit-single-line amount print-field-total_reimbursement" data-fit-text style="left: {{ $p['total_reimbursement'][0] }}px; top: {{ $p['total_reimbursement'][1] }}px; {{ $fieldStyle('total_reimbursement') }}">{{ number_format($soaBTotal, 2) }}</div>
+        <div class="print-field fit-single-line amount print-field-total_reimbursement" data-fit-text style="left: {{ $p['total_reimbursement'][0] }}px; top: {{ $p['total_reimbursement'][1] }}px; {{ $fieldStyle('total_reimbursement') }}">{{ $money($soaBTotal) }}</div>
         <div class="print-field fit-single-line print-field-prepared_by" data-fit-text style="left: {{ $p['prepared_by'][0] }}px; top: {{ $p['prepared_by'][1] }}px; {{ $fieldStyle('prepared_by') }}; text-align: center">{{ $print['prepared_by'] ?: (auth()->user()->name ?? 'User') }}</div>
         <div class="print-field fit-multiline print-field-remarks" data-fit-text data-min-font="6" style="left: {{ $p['remarks'][0] }}px; top: {{ $p['remarks'][1] }}px; {{ $fieldStyle('remarks') }}">{{ $print['remarks'] ?? '' }}</div>
         @foreach($customFields as $custom)
