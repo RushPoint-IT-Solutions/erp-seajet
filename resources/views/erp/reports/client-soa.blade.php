@@ -5,7 +5,7 @@
 
 @push('styles')
 <style>
-    @page { size: letter portrait; margin: 0; }
+    @page { size: 8.5in 11in; margin: 0; }
     .client-soa-sheet {
         position: relative;
         width: 215.9mm;
@@ -163,16 +163,14 @@
     $invoiceRows = $invoices->count();
     $pages = $invoices->isEmpty() ? collect([collect()]) : $invoices->chunk(20);
 @endphp
-    <p class="small text-muted">All amounts are in PHP using the invoice's recorded conversion rate. Currency identifies the original invoice currency.</p>
-
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4 no-print">
         <div>
             <h1 class="h3 fw-bold mb-1">Statement of Account per Client</h1>
-            <p class="text-muted mb-0">Active unpaid invoices grouped into a printable client SOA.</p>
+            <p class="text-muted mb-0">Letter size (8.5 × 11 in). To save a PDF, choose Save as PDF in the print dialog, with no margins and headers/footers off.</p>
         </div>
         <div class="d-flex flex-wrap gap-2">
             <a href="{{ route('erp.reports.index') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Reports</a>
-            <button class="btn btn-primary" onclick="window.print()"><i class="bi bi-printer me-1"></i>Print</button>
+            <button class="btn btn-primary" onclick="window.print()"><i class="bi bi-printer me-1"></i>Print / Save PDF</button>
         </div>
     </div>
 

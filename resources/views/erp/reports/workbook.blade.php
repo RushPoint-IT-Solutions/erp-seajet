@@ -133,10 +133,10 @@
     <form class="erp-card p-3 mb-3 no-print" method="get" action="{{ route('erp.reports.workbook', $report) }}">
         <div class="row g-3 align-items-end">
             <div class="col-md-3">
-                <label class="form-label">Period</label>
+                <label class="form-label">{{ $report === 'transaction-detail-by-account' ? 'Month' : 'Period' }}</label>
                 <input type="month" name="period" class="form-control" value="{{ $period }}">
             </div>
-            @if($report === 'trial-balance' || $report === 'soa')
+            @if(in_array($report, ['trial-balance', 'soa', 'transaction-detail-by-account'], true))
             <div class="col-md-3"><label class="form-label">Bank</label><select name="bank" class="form-select"><option value="">All Banks</option><option value="BDO" {{ request('bank') === 'BDO' ? 'selected' : '' }}>BDO</option><option value="METROBANK" {{ request('bank') === 'METROBANK' ? 'selected' : '' }}>Metrobank</option></select></div>
             @endif
             @if($report === 'disbursement')
@@ -176,7 +176,7 @@
             <div class="workbook-company">{{ $companyName }}</div>
             <div class="workbook-title">{{ $activeReport['title'] }}</div>
             @if(strpos($report, 'sales-') === 0)<div class="workbook-subtitle">CWT is recognized at collection in the Cash Receipts Book.</div>@endif
-            @if(in_array($report, ['trial-balance', 'soa'], true))<div class="workbook-subtitle">{{ request('bank') ?: 'All Banks' }} · Amounts in PHP</div>@endif
+            @if(in_array($report, ['trial-balance', 'soa', 'transaction-detail-by-account'], true))<div class="workbook-subtitle">{{ request('bank') ?: 'All Banks' }} · Amounts in PHP</div>@endif
             @if($report === 'disbursement' || strpos($report, 'sales-') === 0 || strpos($report, 'crb-') === 0)
                 <div class="workbook-subtitle">All amounts in PHP. USD transactions use their recorded exchange rate.</div>
             @endif
@@ -208,11 +208,11 @@
                 </thead>
                 <tbody>
                 @forelse($rows as $row)
-                    <tr>
+                    <tr class="{{ !empty($row['_group']) ? 'table-secondary fw-bold' : (!empty($row['_subtotal']) ? 'table-light fw-bold' : '') }}">
                         @foreach($activeReport['columns'] as $column)
                             @php
                                 $value = $row[$column] ?? '';
-                                $isAmount = is_numeric($value) && !($report === 'disbursement' && in_array($column, ['DATE', 'CV#', 'CHECK#', 'PAYEE', 'PARTICULARS'], true));
+                                $isAmount = is_numeric($value) && ($report !== 'transaction-detail-by-account' || in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'], true)) && !($report === 'disbursement' && in_array($column, ['DATE', 'CV#', 'CHECK#', 'PAYEE', 'PARTICULARS'], true));
                             @endphp
                             <td class="{{ $isAmount ? 'amount' : '' }}">
                                 @if(!empty($row['_history_url']) && in_array($column, ['BILLING INVOICE', 'STATEMENT OF ACCOUNT NUMBER'], true) && (string) $value !== '')

@@ -11716,6 +11716,9 @@ class ModuleController extends Controller
             $report = 'trial-balance';
         }
 
+        if ($report === 'transaction-detail-by-account') {
+            request()->validate(['period' => 'nullable|date_format:Y-m', 'bank' => 'nullable|in:BDO,METROBANK']);
+        }
         $activeReport = $reports[$report];
         $company = Schema::hasTable('companies') ? DB::table('companies')->where('id', $this->defaultCompanyId())->first() : null;
         $period = request('period', date('Y-m'));
@@ -11765,7 +11768,7 @@ class ModuleController extends Controller
                 'name' => $definition['label'],
                 'company' => $companyName,
                 'title' => $definition['title'],
-                'period' => $subtitle.' - All amounts in PHP'.(in_array($slug, ['trial-balance', 'soa', 'general-journal'], true) ? ' - '.($this->trialBalanceBank() ?: 'All Banks') : '').($slug === 'disbursement' && $bankLabel !== '' ? ' - '.$bankLabel : ''),
+                'period' => $subtitle.' - All amounts in PHP'.(in_array($slug, ['trial-balance', 'soa', 'general-journal', 'transaction-detail-by-account'], true) ? ' - '.($this->trialBalanceBank() ?: 'All Banks') : '').($slug === 'disbursement' && $bankLabel !== '' ? ' - '.$bankLabel : ''),
                 'columns' => $columns,
                 'rows' => $rows,
             ];
@@ -12236,6 +12239,13 @@ class ModuleController extends Controller
                 'icon' => 'bi-columns-gap',
                 'columns' => ['ACCOUNT TITLES', 'BEGINNING BALANCE', 'SALES BOOK', 'SOA', 'CASH RECEIPTS BOOK', 'CASH DISBURSEMENT BOOK', 'JOURNAL BOOK', 'ENDING TRIAL BALANCE'],
             ],
+            'transaction-detail-by-account' => [
+                'label' => 'TRANSACTION DETAIL BY ACCOUNT',
+                'title' => 'TRANSACTION DETAIL BY ACCOUNT',
+                'subtitle' => 'Posted entries - running balances for the selected month (PHP)',
+                'icon' => 'bi-list-columns',
+                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'NAME', 'MEMO', 'SPLIT', 'DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'],
+            ],
             'general-ledger' => [
                 'label' => 'GENERAL LEDGER',
                 'title' => 'GENERAL LEDGER',
@@ -12327,6 +12337,9 @@ class ModuleController extends Controller
 
         if ($report === 'trial-balance') {
             return $this->trialBalanceWorkbookRows($period);
+        }
+        if ($report === 'transaction-detail-by-account') {
+            return $this->transactionDetailByAccountRows($period);
         }
         if ($report === 'general-ledger') {
             return $this->generalLedgerWorkbookRows($period);
@@ -12862,6 +12875,53 @@ class ModuleController extends Controller
             ->groupBy('account_id')
             ->pluck('balance', 'account_id')
             ->all();
+    }
+
+    private function transactionDetailByAccountRows($period)
+    {
+        $lines = $this->postedWorkbookLines($period);
+        $splits = $lines->groupBy('journal_entry_id')->map(function ($journalLines) {
+            return $journalLines->pluck('account_name')->unique()->values();
+        });
+        $rows = [];
+        $grandTotal = 0;
+        foreach ($lines->sortBy(function ($line) {
+            return $line->account_code.'|'.$line->account_name.'|'.$line->journal_date.'|'.str_pad((string) $line->journal_entry_id, 12, '0', STR_PAD_LEFT);
+        })->groupBy(function ($line) {
+            return $line->account_code.' - '.$line->account_name;
+        }) as $account => $accountLines) {
+            $rows[] = ['ACCOUNT' => $account, '_group' => true];
+            $balance = 0;
+            $debit = 0;
+            $credit = 0;
+            foreach ($accountLines as $line) {
+                $amount = (float) $line->debit - (float) $line->credit;
+                $balance += $amount;
+                $debit += (float) $line->debit;
+                $credit += (float) $line->credit;
+                $otherAccounts = $splits->get($line->journal_entry_id)->reject(function ($name) use ($line) {
+                    return $name === $line->account_name;
+                })->values();
+                $rows[] = [
+                    'ACCOUNT' => $account,
+                    'TYPE' => $line->source_module ?: ($line->source_type ?: 'Journal'),
+                    'DATE' => $line->journal_date,
+                    'NUM' => $line->reference_no ?: $line->journal_no,
+                    'NAME' => $line->report_payee ?: $line->payee,
+                    'MEMO' => $line->report_description ?: ($line->description ?: $line->memo),
+                    'SPLIT' => $otherAccounts->count() === 1 ? $otherAccounts->first() : ($otherAccounts->isEmpty() ? '' : '-SPLIT-'),
+                    'DEBIT' => (float) $line->debit, 'CREDIT' => (float) $line->credit,
+                    'AMOUNT' => $amount, 'BALANCE' => $balance,
+                ];
+            }
+            $rows[] = ['ACCOUNT' => 'Total '.$account, 'DEBIT' => $debit, 'CREDIT' => $credit,
+                'AMOUNT' => $balance, 'BALANCE' => $balance, '_subtotal' => true];
+            $grandTotal += $balance;
+        }
+        if ($rows) {
+            $rows[] = ['ACCOUNT' => 'TOTAL', 'AMOUNT' => $grandTotal, '_subtotal' => true];
+        }
+        return $rows;
     }
 
     private function generalLedgerWorkbookRows($period)
