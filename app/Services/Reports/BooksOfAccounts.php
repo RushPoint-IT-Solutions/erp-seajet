@@ -18,7 +18,7 @@ class BooksOfAccounts
         return strpos($name, 'metro') !== false ? 'METROBANK' : null;
     }
 
-    public function annotate($lines, $companyId, $bank = null)
+    public function annotate($lines, $companyId, $bank = null, $projectSettlements = true)
     {
         $sources = [];
         foreach (['sales_documents', 'receipts', 'payments'] as $table) {
@@ -35,14 +35,40 @@ class BooksOfAccounts
         $bills = Schema::hasTable('purchase_documents')
             ? DB::table('purchase_documents')->where('company_id', $companyId)->whereIn('id', $billIds)->get()->keyBy('id') : collect();
         $vendors = Schema::hasTable('suppliers') ? DB::table('suppliers')->get()->keyBy('id') : collect();
+        $customers = Schema::hasTable('customers') ? DB::table('customers')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         foreach ($lines as $line) {
             $bill = in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true) ? $bills->get($line->source_id) : null;
             $vendor = $bill ? $vendors->get($bill->supplier_id) : null;
             $line->report_payee = $vendor ? $vendor->name : ($line->payee ?? '');
             $line->report_description = $bill ? (trim((string) ($bill->memo ?? '')) ?: trim((string) ($bill->remarks ?? ''))) : '';
+            if (!$projectSettlements) {
+                $type = strtolower((string) $line->source_type);
+                $source = $bill;
+                foreach (['sales_documents', 'receipts', 'payments'] as $table) {
+                    $types = $table === 'sales_documents'
+                        ? ['sales_document', 'invoice', 'billing_invoice', 'soa', 'soa_a', 'statement_of_account', 'statement_of_account_a']
+                        : ($table === 'receipts' ? ['receipt', 'customer_receipt', 'collection'] : ['payment', 'supplier_payment', 'ap_payment']);
+                    if (in_array($type, $types, true)) {
+                        $source = $sources[$table]->get($line->source_id);
+                        break;
+                    }
+                }
+                $party = $source ? ($vendors->get($source->supplier_id ?? null) ?: $customers->get($source->customer_id ?? null)) : null;
+                $line->report_payee = $party ? $party->name : ($line->payee ?? '');
+                $line->report_description = '';
+                foreach (['voucher_description', 'description', 'memo', 'remarks'] as $field) {
+                    $description = trim((string) ($source->$field ?? ''));
+                    if ($description !== '') {
+                        $line->report_description = $description;
+                        break;
+                    }
+                }
+            }
             $line->book_column = $this->column($line, $sources['sales_documents']->get($line->source_id));
         }
-        $lines = $this->moveSameMonthSettlements($lines, $bills, $sources['payments']);
+        if ($projectSettlements) {
+            $lines = $this->moveSameMonthSettlements($lines, $bills, $sources['payments']);
+        }
         $result = collect();
         foreach ($lines->groupBy(function ($line) {
             // An import journal can contain unrelated balances for both banks.

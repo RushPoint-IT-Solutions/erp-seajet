@@ -12882,7 +12882,7 @@ class ModuleController extends Controller
 
     private function transactionDetailByAccountRows($period)
     {
-        $lines = $this->postedWorkbookLines($period);
+        $lines = $this->postedWorkbookLines($period, false);
         $splits = $lines->groupBy('journal_entry_id')->map(function ($journalLines) {
             return $journalLines->pluck('account_name')->unique()->values();
         });
@@ -13157,7 +13157,7 @@ class ModuleController extends Controller
         return $columns;
     }
 
-    private function postedWorkbookLines($period)
+    private function postedWorkbookLines($period, $projectSettlements = true)
     {
         if (!Schema::hasTable('journal_entries') || !Schema::hasTable('journal_entry_lines')) {
             return collect();
@@ -13176,7 +13176,7 @@ class ModuleController extends Controller
             'accounts.code as account_code', 'accounts.name as account_name',
             'journal_entry_lines.description', 'journal_entry_lines.debit', 'journal_entry_lines.credit',
         ]);
-        return app(BooksOfAccounts::class)->annotate($lines, $this->defaultCompanyId(), $this->trialBalanceBank());
+        return app(BooksOfAccounts::class)->annotate($lines, $this->defaultCompanyId(), $this->trialBalanceBank(), $projectSettlements);
     }
 
     private function soaWorkbookRows($period)
