@@ -86,4 +86,40 @@ class ArAgingCompanyReportTest extends TestCase
                     && $company['balance'] == 230 && $company['buckets'] === [230.0, 0, 0, 0];
             });
     }
+
+    public function test_settled_component_allocations_remove_invoice_from_aging_and_client_soa()
+    {
+        $original = (array) DB::table('sales_documents')->where('document_no', 'BI-2026-REIMB')->first();
+        unset($original['id']);
+        DB::table('sales_documents')->update(['status' => 'voided']);
+        $id = DB::table('sales_documents')->insertGetId(array_merge($original, [
+            'document_no' => 'BI-SETTLED-COMPONENTS', 'document_date' => '2026-09-23',
+            'grand_total' => 63952, 'invoice_amount' => 36120, 'freight_total' => 27832,
+            'withholding_tax_amount' => 645, 'paid_total' => 63307, 'balance_due' => 645,
+            'status' => 'posted', 'currency' => 'PHP',
+        ]));
+        $receipt = DB::table('receipts')->insertGetId([
+            'company_id' => $original['company_id'], 'customer_id' => $original['customer_id'],
+            'receipt_no' => 'OR-SETTLED-COMPONENTS', 'receipt_date' => '2026-09-29',
+            'payment_method' => 'Check', 'amount' => 63307, 'cwt_amount' => 645,
+            'status' => 'posted', 'currency' => 'PHP',
+        ]);
+        foreach (['bi' => 36120, 'soa' => 27832] as $component => $amount) {
+            DB::table('receipt_applications')->insert([
+                'receipt_id' => $receipt, 'sales_document_id' => $id,
+                'component' => $component, 'amount_applied' => $amount,
+            ]);
+        }
+        $this->get(route('erp.customer-billing.aging', ['as_of' => '2026-11-27']))
+            ->assertOk()->assertDontSee('BI-SETTLED-COMPONENTS');
+        $this->get(route('erp.reports.client-soa', ['customer_id' => $original['customer_id'], 'as_of' => '2026-11-27']))
+            ->assertOk()->assertViewHas('invoices', function ($invoices) { return $invoices->isEmpty(); });
+
+        // A remaining SOA portion must still be collectible after BI settlement.
+        DB::table('receipt_applications')->where('sales_document_id', $id)->where('component', 'soa')->delete();
+        DB::table('sales_documents')->where('id', $id)->update(['paid_total' => 35475, 'balance_due' => 28477]);
+        $this->get(route('erp.customer-billing.aging', ['as_of' => '2026-11-27']))
+            ->assertOk()->assertSee('BI-SETTLED-COMPONENTS')
+            ->assertViewHas('companies', function ($companies) { return $companies->first()['balance'] == 27832; });
+    }
 }

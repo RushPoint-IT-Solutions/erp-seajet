@@ -12142,7 +12142,10 @@ class ModuleController extends Controller
                 ];
             });
 
-        return $this->combineClientSoaOpeningBalanceRows($invoices);
+        return $this->combineClientSoaOpeningBalanceRows($invoices)
+            ->filter(function ($invoice) {
+                return $invoice->total > 0.005;
+            })->values();
     }
 
     private function combineClientSoaOpeningBalanceRows($invoices)
@@ -14606,7 +14609,9 @@ class ModuleController extends Controller
 
         return $invoices->map(function ($invoice) use ($asOf, $companyReport, $appliedCwt) {
                 $amounts = $this->paymentInvoiceAmounts($invoice, (float) $appliedCwt->get($invoice->id, 0));
-                $balance = $amounts['cash_balance'];
+                // Use the remaining BI/SOA allocations, as the client SOA does.
+                // Legacy paid_total can differ from component settlements (including CWT).
+                $balance = max(0, $amounts['bi_balance'] - $amounts['cwt_balance']) + $amounts['soa_balance'];
                 $due = max(0, $amounts['invoice_total'] - max(0, (float) $invoice->withholding_tax_amount));
                 $paid = max(0, $due - $balance);
                 if ($companyReport) {
