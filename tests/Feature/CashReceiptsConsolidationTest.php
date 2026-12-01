@@ -56,7 +56,7 @@ class CashReceiptsConsolidationTest extends TestCase
         DB::table('customers')->insert(['id' => 1, 'name' => 'FIRMA']);
     }
 
-    public function test_keeps_same_date_receipts_separate_without_multiplying_cash()
+    public function test_combines_or_and_ar_without_multiplying_cash()
     {
         DB::table('receipts')->insert([
             ['id' => 1, 'receipt_no' => 'OR-6234', 'receipt_type' => 'collection_receipt', 'amount' => 34771.93],
@@ -72,14 +72,14 @@ class CashReceiptsConsolidationTest extends TestCase
             ['receipt_id' => 2, 'sales_document_id' => 1, 'component' => 'soa', 'amount_applied' => 9969.33],
         ]);
         $rows = $this->rows();
-        $this->assertCount(2, $rows);
-        $this->assertEquals(34771.93, $rows[0]['CASH (PHP)']);
+        $this->assertCount(1, $rows);
+        $this->assertEquals(44741.26, $rows[0]['CASH (PHP)']);
         $this->assertEquals(34771.93, $rows[0]['A/R TRADE']);
-        $this->assertEquals(9969.33, $rows[1]['A/R REIMBURSABLES CHARGES']);
+        $this->assertEquals(9969.33, $rows[0]['A/R REIMBURSABLES CHARGES']);
         $this->assertSame('OR-6234', $rows[0]['OFFICIAL RECEIPT NUMBER']);
-        $this->assertSame('AR-7624', $rows[1]['ACKNOWLEDGEMENT RECEIPT NUMBER']);
+        $this->assertSame('AR-7624', $rows[0]['ACKNOWLEDGEMENT RECEIPT NUMBER']);
         $this->assertSame('BI-197, BI-198', $rows[0]['BILLING INVOICE NUMBER']);
-        $this->assertSame('SOA-197', $rows[1]['STATEMENT OF ACCOUNT NUMBER']);
+        $this->assertSame('SOA-197', $rows[0]['STATEMENT OF ACCOUNT NUMBER']);
         $this->assertSame(2, DB::table('receipts')->count());
     }
 
@@ -141,11 +141,9 @@ class CashReceiptsConsolidationTest extends TestCase
             ['receipt_no' => 'USD-2', 'currency' => 'USD', 'amount' => 100, 'cwt_amount' => 10, 'exchange_rate' => 57],
         ]);
         $rows = $this->rows();
-        $this->assertCount(2, $rows);
-        $this->assertEquals(5600, $rows[0]['CASH (USD, PHP EQUIVALENT)']);
-        $this->assertEquals(5700, $rows[1]['CASH (USD, PHP EQUIVALENT)']);
-        $this->assertEquals(5600, $rows[0]['A/R TRADE']);
-        $this->assertEquals(5700, $rows[1]['A/R TRADE']);
+        $this->assertCount(1, $rows);
+        $this->assertEquals(11300, $rows[0]['CASH (USD, PHP EQUIVALENT)']);
+        $this->assertEquals(11300, $rows[0]['A/R TRADE']);
     }
 
     public function test_soa_a_collection_credits_trade_receivable_and_preserves_soa_reference()

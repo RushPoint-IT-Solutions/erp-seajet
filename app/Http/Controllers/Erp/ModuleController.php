@@ -13059,9 +13059,9 @@ class ModuleController extends Controller
             ->get($this->paymentReportColumns())
             ->filter(function ($payment) {
                 $statuses = [strtolower(trim((string) $payment->status)), strtolower(trim((string) $payment->approval_status))];
-                return empty($payment->cancelled_check)
-                    && count(array_intersect($statuses, ['cancelled', 'canceled', 'voided', 'void', 'deleted'])) === 0
-                    && count(array_intersect($statuses, ['released', 'posted'])) > 0;
+                return !in_array('deleted', $statuses, true)
+                    && (!empty($payment->cancelled_check)
+                        || count(array_intersect($statuses, ['cancelled', 'canceled', 'voided', 'void', 'released', 'posted'])) > 0);
             })
             ->map(function ($payment) use ($bookLines) {
                 $cancelledStatuses = ['cancelled', 'canceled', 'voided', 'void'];
@@ -13401,8 +13401,12 @@ class ModuleController extends Controller
                 Schema::hasColumn('sales_documents', 'document_type') ? 'sales_documents.document_type' : DB::raw('null as document_type')])
             ->groupBy('receipt_id');
 
-        // Keep separate receipts separate, including receipts issued on the same date.
-        return $receipts->groupBy('id')->map(function ($group) use ($applications) {
+        // Consolidate a customer's OR and AR for the same collection context.
+        // Convert each receipt separately below so differing exchange rates are retained.
+        return $receipts->groupBy(function ($receipt) {
+            return json_encode([$receipt->customer_id, $receipt->receipt_date, $receipt->currency,
+                $receipt->payment_method, $receipt->bank_account_id, trim((string) $receipt->reference_no)]);
+        })->map(function ($group) use ($applications) {
             $receipt = $group->first();
             $officialNumbers = [];
             $acknowledgementNumbers = [];
