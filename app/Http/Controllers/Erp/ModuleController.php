@@ -11756,10 +11756,14 @@ class ModuleController extends Controller
         $sheets = [];
 
         foreach ($selectedReports as $slug => $definition) {
-            $subtitle = in_array($slug, ['bank-recon', 'trial-balance'], true)
-                ? $definition['subtitle']
-                : 'FOR THE PERIOD ENDED '.strtoupper(date('F t, Y', strtotime($period.'-01')))
+            if ($slug === 'trial-balance') {
+                $subtitle = 'AS OF '.strtoupper(date('F t, Y', strtotime($period.'-01')));
+            } elseif ($slug === 'bank-recon') {
+                $subtitle = $definition['subtitle'];
+            } else {
+                $subtitle = 'FOR THE PERIOD ENDED '.strtoupper(date('F t, Y', strtotime($period.'-01')))
                     .(!empty($definition['subtitle']) ? ' - '.$definition['subtitle'] : '');
+            }
             $rows = $this->workbookReportRows($slug, $period);
             $columns = $slug === 'disbursement'
                 ? $this->disbursementReportColumns($definition['columns'], $rows)
@@ -11790,7 +11794,9 @@ class ModuleController extends Controller
         $period = request('period', date('Y-m'));
         $bank = $this->trialBalanceBank();
         $rows = $this->trialBalanceWorkbookRows($period);
-        $totals = $this->trialBalanceTotals($rows, $activeReport['columns']);
+        $totals = $this->trialBalanceTotals($rows, array_merge($activeReport['columns'], [
+            'SALES BOOK', 'SOA', 'CASH RECEIPTS BOOK', 'CASH DISBURSEMENT BOOK', 'JOURNAL BOOK', 'ENDING TRIAL BALANCE',
+        ]));
 
         return view('erp.reports.trial-balance', compact('activeReport', 'company', 'period', 'rows', 'totals', 'bank'));
     }
@@ -12238,9 +12244,9 @@ class ModuleController extends Controller
             'trial-balance' => [
                 'label' => 'TRIAL BALANCE',
                 'title' => 'TRIAL BALANCE',
-                'subtitle' => 'Workbook layout from REPORTS.xlsx',
+                'subtitle' => 'Account balances as of the selected month',
                 'icon' => 'bi-columns-gap',
-                'columns' => ['ACCOUNT TITLES', 'BEGINNING BALANCE', 'SALES BOOK', 'SOA', 'CASH RECEIPTS BOOK', 'CASH DISBURSEMENT BOOK', 'JOURNAL BOOK', 'ENDING TRIAL BALANCE'],
+                'columns' => ['ACCOUNT TITLES', 'BEGINNING BALANCE', 'DEBIT', 'CREDIT'],
             ],
             'transaction-detail-by-account' => [
                 'label' => 'TRANSACTION DETAIL BY ACCOUNT',
@@ -12339,7 +12345,11 @@ class ModuleController extends Controller
         $definition = $definitions[$report] ?? $definitions['trial-balance'];
 
         if ($report === 'trial-balance') {
-            return $this->trialBalanceWorkbookRows($period);
+            $rows = $this->trialBalanceWorkbookRows($period);
+            if ($rows) {
+                $rows[] = array_merge($this->trialBalanceTotals($rows, $definition['columns']), ['_subtotal' => true]);
+            }
+            return $rows;
         }
         if ($report === 'transaction-detail-by-account') {
             return $this->transactionDetailByAccountRows($period);
@@ -12437,6 +12447,8 @@ class ModuleController extends Controller
                 'CASH DISBURSEMENT BOOK' => $disbursements,
                 'JOURNAL BOOK' => $journal,
                 'ENDING TRIAL BALANCE' => $ending,
+                'DEBIT' => max(0, $ending),
+                'CREDIT' => max(0, -$ending),
             ];
         })->all();
     }
@@ -12911,7 +12923,7 @@ class ModuleController extends Controller
                     'DATE' => $line->journal_date,
                     'NUM' => $line->reference_no ?: $line->journal_no,
                     'NAME' => $line->report_payee ?: $line->payee,
-                    'MEMO' => $line->report_description ?: ($line->description ?: $line->memo),
+                    'MEMO' => $line->report_description ?? ($line->description ?: $line->memo),
                     'SPLIT' => $otherAccounts->count() === 1 ? $otherAccounts->first() : ($otherAccounts->isEmpty() ? '' : '-SPLIT-'),
                     'DEBIT' => (float) $line->debit, 'CREDIT' => (float) $line->credit,
                     'AMOUNT' => $amount, 'BALANCE' => $balance,
@@ -13173,6 +13185,7 @@ class ModuleController extends Controller
             'journal_entries.id as journal_entry_id', 'journal_entries.journal_date', 'journal_entries.journal_no',
             'journal_entries.reference_no', 'journal_entries.payee', 'journal_entries.memo',
             'journal_entries.source_type', 'journal_entries.source_id', 'journal_entries.source_module',
+            'journal_entry_lines.customer_id', 'journal_entry_lines.supplier_id',
             'accounts.code as account_code', 'accounts.name as account_name',
             'journal_entry_lines.description', 'journal_entry_lines.debit', 'journal_entry_lines.credit',
         ]);

@@ -50,6 +50,66 @@ class TransactionDetailByAccountTest extends TestCase
         $this->assertSame('November freight expense', $details->firstWhere('NUM', 'QA-BILL')['MEMO']);
         $this->assertSame('Freight payment description', $details->firstWhere('NUM', 'QA-PAYMENT')['MEMO']);
         $this->assertEquals(100, $details->firstWhere('ACCOUNT', 'QA-EXP - Freight Expense')['DEBIT']);
+
+        DB::table('payments')->where('id', $payment->id)->update([
+            'voucher_description' => ' ', 'payee_snapshot' => 'Freight Payee Snapshot',
+        ]);
+        $response = $this->get(route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
+        $paymentRow = collect($response->original->getData()['rows'])->firstWhere('NUM', 'QA-PAYMENT');
+        $this->assertSame('Freight Payee Snapshot', $paymentRow['NAME']);
+        $this->assertSame('November freight expense', $paymentRow['MEMO']);
+    }
+
+    public function test_receipts_show_customer_and_applied_invoice_description_in_screen_and_excel()
+    {
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        Artisan::call('migrate:fresh', ['--seed' => true]);
+        $this->actingAsAdmin();
+        DB::table('journal_entry_lines')->delete();
+        DB::table('journal_entries')->delete();
+        $receipt = DB::table('receipts')->first();
+        $invoice = DB::table('sales_documents')->first();
+        $customerName = DB::table('customers')->where('id', $receipt->customer_id)->value('name');
+        DB::table('sales_documents')->where('id', $invoice->id)->update([
+            'remarks' => 'Actual local freight description', 'memo' => 'Separate invoice memo',
+        ]);
+        DB::table('receipt_applications')->where('receipt_id', $receipt->id)->delete();
+        DB::table('receipt_applications')->insert([
+            'receipt_id' => $receipt->id, 'sales_document_id' => $invoice->id, 'amount_applied' => 100,
+        ]);
+        $journal = DB::table('journal_entries')->insertGetId([
+            'company_id' => $receipt->company_id, 'journal_no' => 'QA-RECEIPT', 'reference_no' => 'QA-RECEIPT',
+            'journal_date' => '2026-11-05', 'source_module' => 'AR', 'source_type' => 'receipt',
+            'source_id' => $receipt->id, 'status' => 'posted',
+        ]);
+        $accounts = DB::table('accounts')->where('company_id', $receipt->company_id)->take(2)->pluck('id')->all();
+        foreach ([['Collection QA-RECEIPT', 100, 0], ['Applied to '.$invoice->document_no, 0, 100]] as $index => $line) {
+            DB::table('journal_entry_lines')->insert([
+                'journal_entry_id' => $journal, 'account_id' => $accounts[$index],
+                'description' => $line[0], 'debit' => $line[1], 'credit' => $line[2],
+            ]);
+        }
+        $params = ['report' => 'transaction-detail-by-account', 'period' => '2026-11'];
+        $response = $this->get(route('erp.reports.workbook', $params))->assertOk();
+        $details = collect($response->original->getData()['rows'])->filter(function ($row) { return isset($row['NUM']); });
+        $this->assertCount(2, $details);
+        $this->assertSame([$customerName], $details->pluck('NAME')->unique()->values()->all());
+        $this->assertSame(['Actual local freight description'], $details->pluck('MEMO')->unique()->values()->all());
+        $export = $this->get(route('erp.reports.workbook-excel', $params))->assertOk();
+        $path = $export->baseResponse->getFile()->getPathname();
+        $zip = new \ZipArchive();
+        try {
+            $zip->open($path);
+            $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $this->assertContains(htmlspecialchars($customerName, ENT_XML1 | ENT_QUOTES, 'UTF-8'), $xml);
+            $this->assertContains('Actual local freight description', $xml);
+            $this->assertNotContains('Applied to ', $xml);
+            $this->assertNotContains('Separate invoice memo', $xml);
+        } finally {
+            $zip->close();
+            @unlink($path);
+        }
     }
 
     public function test_month_bank_filters_and_account_subtotals()

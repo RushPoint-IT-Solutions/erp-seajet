@@ -32,9 +32,17 @@ class BooksOfAccounts
         $banks = Schema::hasTable('bank_accounts')
             ? DB::table('bank_accounts')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         $billIds = $lines->filter(function ($line) { return in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true); })->pluck('source_id')->filter()->unique()->all();
+        $paymentBillNumbers = !$projectSettlements ? $sources['payments']->pluck('bill_no')->filter()->unique()->all() : [];
         $bills = Schema::hasTable('purchase_documents')
-            ? DB::table('purchase_documents')->where('company_id', $companyId)->whereIn('id', $billIds)->get()->keyBy('id') : collect();
-        $vendors = Schema::hasTable('suppliers') ? DB::table('suppliers')->get()->keyBy('id') : collect();
+            ? DB::table('purchase_documents')->where('company_id', $companyId)->where(function ($query) use ($billIds, $paymentBillNumbers) {
+                $query->whereIn('id', $billIds)->orWhereIn('document_no', $paymentBillNumbers);
+            })->get()->keyBy('id') : collect();
+        $billsByNumber = $bills->keyBy('document_no');
+        $receiptDocuments = !$projectSettlements && Schema::hasTable('receipt_applications') && Schema::hasTable('sales_documents')
+            ? DB::table('receipt_applications')->join('sales_documents', 'sales_documents.id', '=', 'receipt_applications.sales_document_id')
+                ->where('sales_documents.company_id', $companyId)->whereIn('receipt_applications.receipt_id', $sources['receipts']->keys()->all())
+                ->get(['receipt_applications.receipt_id', 'sales_documents.*'])->groupBy('receipt_id') : collect();
+        $vendors = Schema::hasTable('suppliers') ? DB::table('suppliers')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         $customers = Schema::hasTable('customers') ? DB::table('customers')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         foreach ($lines as $line) {
             $bill = in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true) ? $bills->get($line->source_id) : null;
@@ -44,24 +52,39 @@ class BooksOfAccounts
             if (!$projectSettlements) {
                 $type = strtolower((string) $line->source_type);
                 $source = $bill;
+                $sourceTable = null;
                 foreach (['sales_documents', 'receipts', 'payments'] as $table) {
                     $types = $table === 'sales_documents'
                         ? ['sales_document', 'invoice', 'billing_invoice', 'soa', 'soa_a', 'statement_of_account', 'statement_of_account_a']
                         : ($table === 'receipts' ? ['receipt', 'customer_receipt', 'collection'] : ['payment', 'supplier_payment', 'ap_payment']);
                     if (in_array($type, $types, true)) {
                         $source = $sources[$table]->get($line->source_id);
+                        $sourceTable = $table;
                         break;
                     }
                 }
-                $party = $source ? ($vendors->get($source->supplier_id ?? null) ?: $customers->get($source->customer_id ?? null)) : null;
-                $line->report_payee = $party ? $party->name : ($line->payee ?? '');
-                $line->report_description = '';
-                foreach (['voucher_description', 'description', 'memo', 'remarks'] as $field) {
-                    $description = trim((string) ($source->$field ?? ''));
-                    if ($description !== '') {
-                        $line->report_description = $description;
-                        break;
+                $relatedBill = $sourceTable === 'payments' ? $billsByNumber->get($source->bill_no ?? null) : null;
+                $party = $vendors->get($source->supplier_id ?? $relatedBill->supplier_id ?? $line->supplier_id ?? null)
+                    ?: $customers->get($source->customer_id ?? $line->customer_id ?? null);
+                $line->report_payee = $this->reportText($source, ['payee_snapshot']) ?: ($party ? $party->name : ($line->payee ?? ''));
+                $fields = $sourceTable === 'sales_documents' ? ['description', 'remarks', 'memo'] : ['voucher_description', 'description', 'memo', 'remarks'];
+                $line->report_description = $this->reportText($source, $fields);
+                if ($line->report_description === '' && $relatedBill) {
+                    $line->report_description = $this->reportText($relatedBill, ['description', 'memo', 'remarks']);
+                }
+                if ($line->report_description === '' && $sourceTable === 'receipts' && $source) {
+                    $documents = $receiptDocuments->get($source->id, collect());
+                    // Application lines describe their own invoice; cash lines describe the receipt as a whole.
+                    if (strpos((string) ($line->description ?? ''), 'Applied to ') === 0) {
+                        $number = substr($line->description, strlen('Applied to '));
+                        $documents = $documents->where('document_no', $number);
                     }
+                    $line->report_description = $documents->map(function ($document) {
+                        return $this->reportText($document, ['description', 'remarks', 'memo']);
+                    })->filter()->unique()->implode('; ');
+                }
+                if (!$source) {
+                    $line->report_description = $line->description ?: ($line->memo ?? '');
                 }
             }
             $line->book_column = $this->column($line, $sources['sales_documents']->get($line->source_id));
@@ -94,6 +117,17 @@ class BooksOfAccounts
             }
         }
         return $result;
+    }
+
+    private function reportText($source, array $fields)
+    {
+        foreach ($fields as $field) {
+            $text = trim((string) ($source->$field ?? ''));
+            if ($text !== '') {
+                return $text;
+            }
+        }
+        return '';
     }
 
     private function isPayable($line)

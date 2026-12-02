@@ -33,7 +33,7 @@
         text-transform: uppercase;
     }
     .trial-table {
-        min-width: 1080px;
+        min-width: 640px;
         font-size: 12px;
         font-family: Arial, sans-serif;
     }
@@ -122,7 +122,7 @@
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4 no-print">
         <div>
             <h1 class="h3 fw-bold mb-1">Trial Balance</h1>
-            <p class="text-muted mb-0">Posted transactions by book, with account titles from Chart of Accounts. All amounts in PHP.</p>
+            <p class="text-muted mb-0">Beginning balances and ending debit / credit balances by account. All amounts in PHP.</p>
         </div>
         <div class="d-flex flex-wrap gap-2">
             <a href="{{ route('erp.reports.index') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Reports</a>
@@ -171,10 +171,10 @@
                                 @php($value = $row[$column] ?? '')
                                 <td class="{{ is_numeric($value) ? 'amount' : '' }}">
                                     @if(is_numeric($value) && abs((float) $value) >= .005)
-                                        <button type="button" class="trial-amount-button no-print" data-trial-drilldown data-account-id="{{ $row['__account_id'] }}" data-account="{{ $row['ACCOUNT TITLES'] }}" data-column="{{ $column }}">{{ $money($value) }}</button>
+                                        <button type="button" class="trial-amount-button no-print" data-trial-drilldown data-account-id="{{ $row['__account_id'] }}" data-account="{{ $row['ACCOUNT TITLES'] }}" data-column="{{ in_array($column, ['DEBIT', 'CREDIT'], true) ? 'ENDING TRIAL BALANCE' : $column }}">{{ $money($value) }}</button>
                                         <span class="d-none d-print-inline">{{ $money($value) }}</span>
                                     @else
-                                        {{ is_numeric($value) ? $money($value) : $value }}
+                                        {{ is_numeric($value) && in_array($column, ['DEBIT', 'CREDIT'], true) ? '' : (is_numeric($value) ? $money($value) : $value) }}
                                     @endif
                                 </td>
                             @endforeach
@@ -194,7 +194,7 @@
                         @foreach($columns as $column)
                             @php($value = $totals[$column] ?? '')
                             <td class="{{ is_numeric($value) ? 'amount' : '' }}">
-                                @if(is_numeric($value) && abs((float) $value) >= .005)
+                                @if(is_numeric($value) && abs((float) $value) >= .005 && $column === 'BEGINNING BALANCE')
                                     <button type="button" class="trial-amount-button no-print" data-trial-drilldown data-account-id="all" data-account="All accounts" data-column="{{ $column }}">{{ $money($value) }}</button>
                                     <span class="d-none d-print-inline">{{ $money($value) }}</span>
                                 @else

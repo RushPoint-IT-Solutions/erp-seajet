@@ -186,7 +186,9 @@
                 @endforeach
             @endif
             <div class="workbook-subtitle">
-                @if(in_array($report, ['bank-recon', 'trial-balance'], true))
+                @if($report === 'trial-balance')
+                    AS OF {{ $periodLabel }}
+                @elseif($report === 'bank-recon')
                     {{ $activeReport['subtitle'] }}
                 @else
                     FOR THE PERIOD ENDED {{ $periodLabel }}
