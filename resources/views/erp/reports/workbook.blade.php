@@ -67,9 +67,17 @@
         font-variant-numeric: tabular-nums;
     }
     .sales-history-link { color: #1d4ed8; text-decoration: underline; }
+    .workbook-trial-balance { padding: 0 24px 24px; max-width: 1000px; margin: 0 auto; border: 0; box-shadow: none; }
+    .workbook-trial-balance .workbook-header { font-family: Arial, sans-serif; }
+    .workbook-trial-balance .workbook-table { min-width: 640px; }
+    .workbook-trial-balance th { background: #fff; border: 0; border-top: 2px solid #323232; border-bottom: 2px solid #323232; }
+    .workbook-trial-balance th:first-child { text-align: left; }
+    .workbook-trial-balance td { border: 0; padding: 3px 8px; vertical-align: middle; }
+    .workbook-trial-balance td:first-child { font-weight: 700; width: 52%; white-space: normal; }
+    .workbook-trial-balance tr.table-light td { background: #fff; border-top: 2px solid #323232; border-bottom: 3px double #323232; }
     @media print {
         .sales-history-link { color: inherit; text-decoration: none; }
-        @page { size: A4 landscape; margin: 8mm; }
+        @page { size: A4 {{ $report === 'trial-balance' ? 'portrait' : 'landscape' }}; margin: 8mm; }
         .no-print, .erp-sidebar, .erp-topbar { display: none !important; }
         .erp-shell, .erp-main, .erp-content, main, section {
             display: block !important;
@@ -171,7 +179,7 @@
         </div>
     </div>
 
-    <div class="workbook-paper">
+    <div class="workbook-paper {{ $report === 'trial-balance' ? 'workbook-trial-balance' : '' }}">
         <div class="workbook-header">
             <div class="workbook-company">{{ $companyName }}</div>
             <div class="workbook-title">{{ $activeReport['title'] }}</div>
@@ -220,7 +228,7 @@
                                 @if(!empty($row['_history_url']) && in_array($column, ['BILLING INVOICE', 'STATEMENT OF ACCOUNT NUMBER'], true) && (string) $value !== '')
                                     <a class="sales-history-link" href="{{ $row['_history_url'] }}" data-bs-toggle="modal" data-bs-target="#salesHistoryModal" data-history-url="{{ $row['_history_url'] }}">{{ $value }}</a>
                                 @else
-                                    {{ $isAmount && ($row['STATUS'] ?? '') === 'Cancelled' ? number_format((float) $value, 2) : ($isAmount ? $money($value) : $value) }}
+                                    {{ $report === 'trial-balance' && $isAmount && abs((float) $value) < .005 && empty($row['_subtotal']) ? '' : ($isAmount && ($row['STATUS'] ?? '') === 'Cancelled' ? number_format((float) $value, 2) : ($isAmount ? $money($value) : $value)) }}
                                 @endif
                             </td>
                         @endforeach

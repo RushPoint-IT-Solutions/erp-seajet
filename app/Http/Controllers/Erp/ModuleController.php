@@ -11769,6 +11769,7 @@ class ModuleController extends Controller
                 ? $this->disbursementReportColumns($definition['columns'], $rows)
                 : $definition['columns'];
             $sheets[] = [
+                'layout' => $slug === 'trial-balance' ? 'trial-balance' : null,
                 'name' => $definition['label'],
                 'company' => $companyName,
                 'title' => $definition['title'],

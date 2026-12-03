@@ -43,9 +43,10 @@ class XlsxReportExporter
     {
         $columns = array_values($sheet['columns'] ?? []);
         $rows = array_values($sheet['rows'] ?? []);
+        $isTrialBalance = ($sheet['layout'] ?? '') === 'trial-balance';
         $lastColumn = $this->columnName(max(1, count($columns)));
         $xml = $this->xmlHeader().'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">';
-        $xml .= '<sheetViews><sheetView workbookViewId="0"><pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>';
+        $xml .= '<sheetViews><sheetView workbookViewId="0"'.($isTrialBalance ? ' showGridLines="0"' : '').'><pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>';
         $xml .= '<sheetFormatPr defaultRowHeight="15"/>';
         $xml .= '<cols>';
         foreach ($columns as $index => $column) {
@@ -54,6 +55,9 @@ class XlsxReportExporter
                 $width = max($width, strlen((string) ($row[$column] ?? '')));
             }
             $width = min(45, max(12, $width + 2));
+            if ($isTrialBalance) {
+                $width = $index === 0 ? 58 : 23;
+            }
             $xml .= '<col min="'.($index + 1).'" max="'.($index + 1).'" width="'.$width.'" customWidth="1"/>';
         }
         $xml .= '</cols><sheetData>';
@@ -62,7 +66,7 @@ class XlsxReportExporter
         $xml .= $this->rowXml(3, [['value' => $sheet['period'] ?? '', 'style' => 3]], 20);
         $headerCells = [];
         foreach ($columns as $column) {
-            $headerCells[] = ['value' => $column, 'style' => 4];
+            $headerCells[] = ['value' => $column, 'style' => $isTrialBalance ? 9 : 4];
         }
         $xml .= $this->rowXml(5, $headerCells, 30);
 
@@ -75,7 +79,9 @@ class XlsxReportExporter
                 }
                 $cells[] = [
                     'value' => $value,
-                    'style' => $column === 'DATE' && $this->isIsoDate($value) ? 6 : ($column !== 'CHECK#' && is_numeric($value) ? 5 : 0),
+                    'style' => $isTrialBalance
+                        ? (is_numeric($value) ? (!empty($row['_subtotal']) ? 11 : 8) : (!empty($row['_subtotal']) ? 10 : 7))
+                        : ($column === 'DATE' && $this->isIsoDate($value) ? 6 : ($column !== 'CHECK#' && is_numeric($value) ? 5 : 0)),
                     'date' => $column === 'DATE' && $this->isIsoDate($value),
                 ];
             }
@@ -84,12 +90,14 @@ class XlsxReportExporter
 
         $xml .= '</sheetData>';
         // SpreadsheetML requires autoFilter before mergeCells in CT_Worksheet.
-        $xml .= '<autoFilter ref="A5:'.$lastColumn.max(5, count($rows) + 5).'"/>';
+        if (!$isTrialBalance) {
+            $xml .= '<autoFilter ref="A5:'.$lastColumn.max(5, count($rows) + 5).'"/>';
+        }
         if (count($columns) > 1) {
             $xml .= '<mergeCells count="3"><mergeCell ref="A1:'.$lastColumn.'1"/><mergeCell ref="A2:'.$lastColumn.'2"/><mergeCell ref="A3:'.$lastColumn.'3"/></mergeCells>';
         }
         $xml .= '<pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>';
-        $xml .= '<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>';
+        $xml .= '<pageSetup orientation="'.($isTrialBalance ? 'portrait' : 'landscape').'" paperSize="9" fitToWidth="1" fitToHeight="0"/>';
         $xml .= '</worksheet>';
 
         return $xml;
@@ -117,15 +125,17 @@ class XlsxReportExporter
     private function styles()
     {
         return $this->xmlHeader().'<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-            .'<fonts count="4">'
+            .'<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00;(#,##0.00);&quot;&quot;"/></numFmts>'
+            .'<fonts count="5">'
             .'<font><sz val="10"/><name val="Arial"/></font>'
             .'<font><b/><sz val="12"/><name val="Arial"/></font>'
             .'<font><b/><sz val="14"/><name val="Arial"/></font>'
             .'<font><b/><color rgb="FFFFFFFF"/><sz val="10"/><name val="Arial"/></font>'
+            .'<font><b/><sz val="10"/><name val="Arial"/></font>'
             .'</fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/><bgColor indexed="64"/></patternFill></fill></fills>'
-            .'<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFD8DDE6"/></left><right style="thin"><color rgb="FFD8DDE6"/></right><top style="thin"><color rgb="FFD8DDE6"/></top><bottom style="thin"><color rgb="FFD8DDE6"/></bottom><diagonal/></border></borders>'
+            .'<borders count="4"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFD8DDE6"/></left><right style="thin"><color rgb="FFD8DDE6"/></right><top style="thin"><color rgb="FFD8DDE6"/></top><bottom style="thin"><color rgb="FFD8DDE6"/></bottom><diagonal/></border><border><left/><right/><top style="medium"/><bottom style="medium"/><diagonal/></border><border><left/><right/><top style="medium"/><bottom style="double"/><diagonal/></border></borders>'
             .'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-            .'<cellXfs count="7">'
+            .'<cellXfs count="12">'
             .'<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>'
             .'<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center"/></xf>'
             .'<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center"/></xf>'
@@ -133,6 +143,11 @@ class XlsxReportExporter
             .'<xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
             .'<xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>'
             .'<xf numFmtId="14" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="top"/></xf>'
+            .'<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+            .'<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+            .'<xf numFmtId="0" fontId="4" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+            .'<xf numFmtId="0" fontId="4" fillId="0" borderId="3" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+            .'<xf numFmtId="164" fontId="4" fillId="0" borderId="3" xfId="0" applyFont="1" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
             .'</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
     }
 

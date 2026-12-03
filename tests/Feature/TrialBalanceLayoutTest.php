@@ -69,6 +69,19 @@ class TrialBalanceLayoutTest extends TestCase
                 $headers[] = (string) $cell->is->t;
             }
             $this->assertSame($columns, $headers);
+            $this->assertCount(0, $sheet->xpath('//s:autoFilter'));
+            $this->assertSame('0', (string) $sheet->sheetViews->sheetView['showGridLines']);
+            $this->assertSame('portrait', (string) $sheet->pageSetup['orientation']);
+            $styles = simplexml_load_string($zip->getFromName('xl/styles.xml'));
+            $headerStyle = $styles->cellXfs->xf[(int) $sheet->sheetData->row[3]->c[0]['s']];
+            $this->assertSame('0', (string) $headerStyle['fillId']);
+            $this->assertSame('2', (string) $headerStyle['borderId']);
+            $bodyStyle = $styles->cellXfs->xf[(int) $sheet->sheetData->row[4]->c[1]['s']];
+            $this->assertSame('0', (string) $bodyStyle['borderId']);
+            $this->assertSame('164', (string) $bodyStyle['numFmtId']);
+            $totalRow = $sheet->sheetData->row[count($sheet->sheetData->row) - 1];
+            $totalStyle = $styles->cellXfs->xf[(int) $totalRow->c[1]['s']];
+            $this->assertSame('3', (string) $totalStyle['borderId']);
             $this->assertContains('AS OF NOVEMBER 30, 2026', $zip->getFromName('xl/worksheets/sheet1.xml'));
             $this->assertSame('TOTAL', (string) $sheet->sheetData->row[count($sheet->sheetData->row) - 1]->c[0]->is->t);
         } finally {

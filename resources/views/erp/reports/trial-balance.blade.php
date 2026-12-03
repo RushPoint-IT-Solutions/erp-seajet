@@ -7,15 +7,16 @@
 <style>
     .trial-paper {
         background: #fff;
-        border: 1px solid #d8dde6;
-        box-shadow: 0 14px 36px rgba(15, 23, 42, .08);
+        padding: 0 24px 24px;
+        max-width: 1000px;
+        margin: 0 auto;
         color: #111;
     }
     .trial-header {
         text-align: center;
         line-height: 1.2;
         padding: 22px 18px 12px;
-        font-family: "Times New Roman", Times, serif;
+        font-family: Arial, sans-serif;
     }
     .trial-company {
         font-weight: 700;
@@ -38,17 +39,22 @@
         font-family: Arial, sans-serif;
     }
     .trial-table th {
-        background: #f8fafc;
-        border: 1px solid #cbd5e1;
+        background: #fff;
+        border: 0;
+        border-top: 2px solid #323232;
+        border-bottom: 2px solid #323232;
         text-align: center;
         vertical-align: middle;
         white-space: nowrap;
     }
     .trial-table td {
-        border: 1px solid #e2e8f0;
-        vertical-align: top;
+        border: 0;
+        padding: 3px 8px;
+        vertical-align: middle;
         white-space: nowrap;
     }
+    .trial-table td:first-child { font-weight: 700; width: 52%; white-space: normal; }
+    .trial-table th:first-child { text-align: left; }
     .trial-table .amount {
         text-align: right;
         font-variant-numeric: tabular-nums;
@@ -57,12 +63,11 @@
         appearance: none;
         border: 0;
         background: transparent;
-        color: #0d6efd;
+        color: #323232;
         padding: 0;
         font: inherit;
         font-variant-numeric: tabular-nums;
-        text-decoration: underline;
-        text-decoration-style: dotted;
+        text-decoration: none;
         text-underline-offset: 3px;
         cursor: pointer;
     }
@@ -82,11 +87,12 @@
     }
     .trial-table tfoot td {
         border-top: 2px solid #111827;
+        border-bottom: 3px double #111827;
         font-weight: 800;
-        background: #fff7ed;
+        background: #fff;
     }
     @media print {
-        @page { size: A4 landscape; margin: 8mm; }
+        @page { size: A4 portrait; margin: 8mm; }
         .no-print, .erp-sidebar, .erp-topbar { display: none !important; }
         .erp-shell, .erp-main, main, section {
             display: block !important;
