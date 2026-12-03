@@ -214,7 +214,7 @@
                         @foreach($activeReport['columns'] as $column)
                             @php
                                 $value = $row[$column] ?? '';
-                                $isAmount = is_numeric($value) && ($report !== 'transaction-detail-by-account' || in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'], true)) && !($report === 'disbursement' && in_array($column, ['DATE', 'CV#', 'CHECK#', 'PAYEE', 'PARTICULARS'], true));
+                                $isAmount = is_numeric($value) && $column !== 'BILL #' && ($report !== 'transaction-detail-by-account' || in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'], true)) && !($report === 'disbursement' && in_array($column, ['DATE', 'CV#', 'CHECK#', 'PAYEE', 'PARTICULARS'], true));
                             @endphp
                             <td class="{{ $isAmount ? 'amount' : '' }}">
                                 @if(!empty($row['_history_url']) && in_array($column, ['BILLING INVOICE', 'STATEMENT OF ACCOUNT NUMBER'], true) && (string) $value !== '')

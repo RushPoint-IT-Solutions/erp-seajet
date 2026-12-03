@@ -101,15 +101,27 @@ class DisbursementWorkbookTest extends TestCase
 
     public function test_all_banks_and_vendor_bill_memo_fallback()
     {
-        DB::table('purchase_documents')->insert(['document_no' => 'BILL-1', 'memo' => 'Freight charges']);
+        DB::table('purchase_documents')->insert(['document_no' => '000123', 'memo' => 'Freight charges']);
         DB::table('payments')->insert([
-            ['bank_account_id' => 1, 'bill_no' => 'BILL-1'],
+            ['bank_account_id' => 1, 'bill_no' => '000123'],
             ['bank_account_id' => 2, 'bill_no' => null],
         ]);
         $rows = $this->rows();
         $this->assertCount(2, $rows);
+        $this->assertSame('000123', $rows[0]['BILL #']);
+        $this->assertSame('', $rows[1]['BILL #']);
         $this->assertSame('Freight charges', $rows[0]['PARTICULARS']);
         $this->assertSame('', $rows[1]['PARTICULARS']);
+        $path = app(XlsxReportExporter::class)->create([['columns' => ['BILL #'], 'rows' => $rows]]);
+        try {
+            $zip = new \ZipArchive();
+            $this->assertTrue($zip->open($path) === true);
+            $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $zip->close();
+            $this->assertContains('t="inlineStr"><is><t xml:space="preserve">000123</t>', $xml);
+        } finally {
+            @unlink($path);
+        }
     }
 
     public function test_multiple_bank_accounts_include_both_currencies_and_exclude_other_banks()

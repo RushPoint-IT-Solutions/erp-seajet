@@ -70,12 +70,12 @@ class XlsxReportExporter
             $cells = [];
             foreach ($columns as $column) {
                 $value = $row[$column] ?? '';
-                if ($column === 'CHECK#') {
+                if (in_array($column, ['CHECK#', 'BILL #'], true)) {
                     $value = (string) $value;
                 }
                 $cells[] = [
                     'value' => $value,
-                    'style' => $column === 'DATE' && $this->isIsoDate($value) ? 6 : ($column !== 'CHECK#' && is_numeric($value) ? 5 : 0),
+                    'style' => $column === 'DATE' && $this->isIsoDate($value) ? 6 : (!in_array($column, ['CHECK#', 'BILL #'], true) && is_numeric($value) ? 5 : 0),
                     'date' => $column === 'DATE' && $this->isIsoDate($value),
                 ];
             }

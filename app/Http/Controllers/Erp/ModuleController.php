@@ -12253,14 +12253,14 @@ class ModuleController extends Controller
                 'title' => 'TRANSACTION DETAIL BY ACCOUNT',
                 'subtitle' => 'Posted entries - running balances for the selected month (PHP)',
                 'icon' => 'bi-list-columns',
-                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'NAME', 'MEMO', 'SPLIT', 'DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'],
+                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'BILL #', 'NAME', 'MEMO', 'SPLIT', 'DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'],
             ],
             'general-ledger' => [
                 'label' => 'GENERAL LEDGER',
                 'title' => 'GENERAL LEDGER',
                 'subtitle' => 'For the selected period',
                 'icon' => 'bi-journal-text',
-                'columns' => ['MONTH', 'SOURCE', 'DEBIT', 'CREDIT'],
+                'columns' => ['MONTH', 'SOURCE', 'BILL #', 'DEBIT', 'CREDIT'],
             ],
             'bank-recon' => [
                 'label' => 'BANK RECON',
@@ -12274,14 +12274,14 @@ class ModuleController extends Controller
                 'title' => 'CASH DISBURSEMENT BOOK',
                 'subtitle' => 'For the selected period',
                 'icon' => 'bi-credit-card-2-front',
-                'columns' => ['DATE', 'CV#', 'CHECK#', 'STATUS', 'PAYEE', 'PARTICULARS', 'CASH IN BANK- PESO', 'CASH IN BANK-USD (PHP EQUIVALENT)', 'ACCOUNTS PAYABLE- TRADE', 'ADVANCES TO SUPPLIERS', 'INPUT VAT', 'WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'OTHER EXPENSE'],
+                'columns' => ['DATE', 'CV#', 'BILL #', 'CHECK#', 'STATUS', 'PAYEE', 'PARTICULARS', 'CASH IN BANK- PESO', 'CASH IN BANK-USD (PHP EQUIVALENT)', 'ACCOUNTS PAYABLE- TRADE', 'ADVANCES TO SUPPLIERS', 'INPUT VAT', 'WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'OTHER EXPENSE'],
             ],
             'general-journal' => [
                 'label' => 'GENERAL JOURNAL',
                 'title' => 'GENERAL JOURNAL BOOK',
                 'subtitle' => 'For the selected period',
                 'icon' => 'bi-journal-check',
-                'columns' => ['DATE', 'JV NO', 'PAYEE', 'ACCOUNT TITLE/PARTICULARS', 'CASH IN BANK-PHP', 'A/P TRADE - PHP', 'REIMBURSABLE CHARGES', 'VAT INPUT', 'EXPANDED WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'DEBIT', 'CREDIT'],
+                'columns' => ['DATE', 'JV NO', 'BILL #', 'PAYEE', 'ACCOUNT TITLE/PARTICULARS', 'CASH IN BANK-PHP', 'A/P TRADE - PHP', 'REIMBURSABLE CHARGES', 'VAT INPUT', 'EXPANDED WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'DEBIT', 'CREDIT'],
             ],
             'soa' => [
                 'label' => 'SOA', 'title' => 'STATEMENT OF ACCOUNT BOOK',
@@ -12922,6 +12922,7 @@ class ModuleController extends Controller
                     'TYPE' => $line->source_module ?: ($line->source_type ?: 'Journal'),
                     'DATE' => $line->journal_date,
                     'NUM' => $line->reference_no ?: $line->journal_no,
+                    'BILL #' => $line->report_bill_no ?? '',
                     'NAME' => $line->report_payee ?: $line->payee,
                     'MEMO' => $line->report_description ?? ($line->description ?: $line->memo),
                     'SPLIT' => $otherAccounts->count() === 1 ? $otherAccounts->first() : ($otherAccounts->isEmpty() ? '' : '-SPLIT-'),
@@ -12946,6 +12947,7 @@ class ModuleController extends Controller
                 return [
                     'MONTH' => $line->journal_date ? date('F', strtotime($line->journal_date)) : '',
                     'SOURCE' => trim(($line->source_module ?: 'GL').' '.$line->journal_no.' '.($line->account_name ?: '').' '.($line->report_description ?: ($line->description ?: $line->memo))),
+                    'BILL #' => $line->report_bill_no ?? '',
                     'DEBIT' => (float) $line->debit,
                     'CREDIT' => (float) $line->credit,
                 ];
@@ -13031,7 +13033,7 @@ class ModuleController extends Controller
         $bookLines = $this->postedWorkbookLines($period)->where('book_column', 'CASH DISBURSEMENT BOOK')
             ->groupBy(function ($line) { return $line->report_payment_id ?? $line->source_id; });
 
-        return DB::table('payments')
+        $payments = DB::table('payments')
             ->leftJoin('suppliers', 'suppliers.id', '=', 'payments.supplier_id')
             ->where('payments.company_id', $this->defaultCompanyId())
             ->when($banks->isNotEmpty(), function ($query) use ($banks) {
@@ -13042,14 +13044,27 @@ class ModuleController extends Controller
             })
             ->orderBy('payments.payment_date')
             ->orderBy('payments.id')
-            ->get($this->paymentReportColumns())
+            ->get($this->paymentReportColumns());
+        $applicationBillNumbers = Schema::hasTable('payment_applications') && Schema::hasTable('purchase_documents')
+            ? DB::table('payment_applications')
+                ->join('purchase_documents', 'purchase_documents.id', '=', 'payment_applications.purchase_document_id')
+                ->where('purchase_documents.company_id', $this->defaultCompanyId())
+                ->whereIn('payment_applications.payment_id', $payments->pluck('id')->all())
+                ->where('payment_applications.amount_applied', '>', 0)
+                ->orderBy('payment_applications.id')
+                ->get(['payment_applications.payment_id', 'purchase_documents.document_no'])
+                ->groupBy('payment_id')->map(function ($applications) {
+                    return $applications->pluck('document_no')->filter()->unique()->implode(', ');
+                }) : collect();
+
+        return $payments
             ->filter(function ($payment) {
                 $statuses = [strtolower(trim((string) $payment->status)), strtolower(trim((string) $payment->approval_status))];
                 return !in_array('deleted', $statuses, true)
                     && (!empty($payment->cancelled_check)
                         || count(array_intersect($statuses, ['cancelled', 'canceled', 'voided', 'void', 'released', 'posted'])) > 0);
             })
-            ->map(function ($payment) use ($bookLines) {
+            ->map(function ($payment) use ($bookLines, $applicationBillNumbers) {
                 $cancelledStatuses = ['cancelled', 'canceled', 'voided', 'void'];
                 $cancelled = in_array(strtolower(trim((string) $payment->status)), $cancelledStatuses, true)
                     || in_array(strtolower(trim((string) $payment->approval_status)), $cancelledStatuses, true)
@@ -13081,6 +13096,7 @@ class ModuleController extends Controller
                 return array_merge([
                     'DATE' => $payment->payment_date,
                     'CV#' => $payment->voucher_no ?? $payment->payment_no,
+                    'BILL #' => $applicationBillNumbers->get($payment->id) ?: trim((string) ($payment->bill_no ?? '')),
                     'CHECK#' => (string) ($payment->check_no ?? ''),
                     'STATUS' => $cancelled ? 'Cancelled' : ucwords(str_replace('_', ' ', (string) ($payment->status ?: 'Active'))),
                     'PAYEE' => $payment->supplier_name,
@@ -13184,7 +13200,7 @@ class ModuleController extends Controller
             $account = strtoupper((string) $line->account_name);
             $amount = (float) $line->debit - (float) $line->credit;
             return [
-                'DATE' => $line->journal_date, 'JV NO' => $line->journal_no, 'PAYEE' => $line->report_payee ?: ($line->payee ?: ''),
+                'DATE' => $line->journal_date, 'JV NO' => $line->journal_no, 'BILL #' => $line->report_bill_no ?? '', 'PAYEE' => $line->report_payee ?: ($line->payee ?: ''),
                 'ACCOUNT TITLE/PARTICULARS' => $line->report_description ?: ($line->description ?: $line->memo),
                 'CASH IN BANK-PHP' => strpos($account, 'CASH') !== false ? $amount : 0,
                 'A/P TRADE - PHP' => strpos($account, 'ACCOUNTS PAYABLE') !== false || strpos($account, 'A/P') !== false ? $amount : 0,

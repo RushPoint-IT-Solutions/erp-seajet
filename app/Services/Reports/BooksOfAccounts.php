@@ -33,14 +33,14 @@ class BooksOfAccounts
         $banks = Schema::hasTable('bank_accounts')
             ? DB::table('bank_accounts')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         $billIds = $lines->filter(function ($line) { return in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true); })->pluck('source_id')->filter()->unique()->all();
-        $paymentApplications = !$projectSettlements && Schema::hasTable('payment_applications')
+        $paymentApplications = Schema::hasTable('payment_applications')
             ? DB::table('payment_applications')
                 ->whereIn('payment_id', $sources['payments']->keys()->all())
                 ->whereNotNull('purchase_document_id')
                 ->where('amount_applied', '>', 0)
                 ->get()->groupBy('payment_id') : collect();
         $billIds = array_values(array_unique(array_merge($billIds, $paymentApplications->flatten(1)->pluck('purchase_document_id')->all())));
-        $paymentBillNumbers = !$projectSettlements ? $sources['payments']->pluck('bill_no')->filter()->unique()->all() : [];
+        $paymentBillNumbers = $sources['payments']->pluck('bill_no')->filter()->unique()->all();
         $bills = Schema::hasTable('purchase_documents')
             ? DB::table('purchase_documents')->where('company_id', $companyId)->where(function ($query) use ($billIds, $paymentBillNumbers) {
                 $query->whereIn('id', $billIds)->orWhereIn('document_no', $paymentBillNumbers);
@@ -69,6 +69,21 @@ class BooksOfAccounts
         $customers = Schema::hasTable('customers') ? DB::table('customers')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         foreach ($lines as $line) {
             $bill = in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true) ? $bills->get($line->source_id) : null;
+            $payment = in_array(strtolower((string) $line->source_type), ['payment', 'supplier_payment', 'ap_payment'], true)
+                ? $sources['payments']->get($line->source_id) : null;
+            $relatedBills = $payment
+                ? $paymentApplications->get($payment->id, collect())->map(function ($application) use ($bills) {
+                    return $bills->get($application->purchase_document_id);
+                })->filter()->values() : collect();
+            if ($payment && $relatedBills->isEmpty()) {
+                $relatedBillByNumber = $billsByNumber->get($payment->bill_no ?? null);
+                if ($relatedBillByNumber) { $relatedBills->push($relatedBillByNumber); }
+            }
+            $line->report_bill_no = $bill ? (string) $bill->document_no
+                : $relatedBills->pluck('document_no')->filter()->unique()->implode(', ');
+            if ($line->report_bill_no === '' && $payment) {
+                $line->report_bill_no = trim((string) ($payment->bill_no ?? ''));
+            }
             $vendor = $bill ? $vendors->get($bill->supplier_id) : null;
             $line->report_payee = $vendor ? $vendor->name : ($bill->supplier_name ?? $line->payee ?? '');
             $line->report_description = $line->report_bill_line_description ?? ($bill ? (trim((string) ($bill->memo ?? '')) ?: trim((string) ($bill->remarks ?? ''))) : '');
@@ -84,16 +99,6 @@ class BooksOfAccounts
                         $source = $sources[$table]->get($line->source_id);
                         $sourceTable = $table;
                         break;
-                    }
-                }
-                $relatedBills = $sourceTable === 'payments'
-                    ? $paymentApplications->get($source->id ?? null, collect())->map(function ($application) use ($bills) {
-                        return $bills->get($application->purchase_document_id);
-                    })->filter()->values() : collect();
-                if ($sourceTable === 'payments' && $relatedBills->isEmpty()) {
-                    $relatedBillByNumber = $billsByNumber->get($source->bill_no ?? null);
-                    if ($relatedBillByNumber) {
-                        $relatedBills->push($relatedBillByNumber);
                     }
                 }
                 $relatedBill = $relatedBills->first();
