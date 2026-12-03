@@ -880,6 +880,14 @@ class PostingService
         $lines = [];
         foreach ($billLines as $index => $billLine) {
             $accountId = (int) ($billLine->account_id ?: $fallbackAccount);
+            if (!$billLine->account_id && !empty($billLine->account_name)) {
+                $parts = explode(' - ', trim((string) $billLine->account_name), 2);
+                $accountId = (int) (DB::table('accounts')->where('company_id', $document->company_id)
+                    ->where('code', trim($parts[0]))
+                    ->when(count($parts) === 2, function ($query) use ($parts) {
+                        $query->where('name', trim($parts[1]));
+                    })->value('id') ?: $fallbackAccount);
+            }
             $valid = DB::table('accounts')->where('id', $accountId)
                 ->where('company_id', $document->company_id)->exists();
             $amount = $index === $billLines->count() - 1

@@ -1185,10 +1185,14 @@ class ModuleController extends Controller
             return null;
         }
 
-        $code = trim(strtok($label, '-'));
+        $parts = explode(' - ', $label, 2);
+        $code = trim($parts[0]);
         $query = DB::table('accounts')->where('company_id', $this->defaultCompanyId());
         if ($code !== '') {
             $query->where('code', $code);
+        }
+        if (count($parts) === 2) {
+            $query->where('name', trim($parts[1]));
         }
 
         $id = $query->value('id');
@@ -12895,7 +12899,10 @@ class ModuleController extends Controller
 
     private function transactionDetailByAccountRows($period)
     {
-        $lines = $this->postedWorkbookLines($period, false);
+        $lines = $this->postedWorkbookLines($period, false)->concat(
+            app(\App\Services\Reports\RecordedDocumentLines::class)
+                ->forMonth($this->defaultCompanyId(), $period, $this->trialBalanceBank())
+        );
         $splits = $lines->groupBy('journal_entry_id')->map(function ($journalLines) {
             return $journalLines->pluck('account_name')->unique()->values();
         });

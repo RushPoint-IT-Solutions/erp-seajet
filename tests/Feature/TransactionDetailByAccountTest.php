@@ -8,6 +8,63 @@ use Tests\TestCase;
 
 class TransactionDetailByAccountTest extends TestCase
 {
+    public function test_recorded_bills_and_invoices_without_journals_appear_once_with_expense_accounts()
+    {
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        Artisan::call('migrate:fresh', ['--seed' => true]);
+        $this->actingAsAdmin();
+        $bill = DB::table('purchase_documents')->first();
+        $category = DB::table('accounts')->value('account_category_id');
+        $rent = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category,
+            'code' => 'M-16', 'name' => 'M- Transportation', 'type' => 'Expenses']);
+        $utilities = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category,
+            'code' => 'M-17', 'name' => 'M- Utilities', 'type' => 'Expenses']);
+        $ap = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category,
+            'code' => 'QA-AP-BDO', 'name' => 'A/P Trade BDO', 'type' => 'Liabilities']);
+        DB::table('purchase_documents')->where('id', $bill->id)->update([
+            'document_date' => '2026-11-05', 'status' => 'paid', 'posting_status' => 'unposted',
+            'journal_entry_id' => null, 'ap_account' => 'A/P Trade BDO', 'gross_amount' => 100,
+            'subtotal' => 100, 'tax_total' => 0, 'withholding_tax_amount' => 0, 'grand_total' => 100,
+            'currency' => 'PHP', 'memo' => 'Recorded bill description',
+        ]);
+        DB::table('vendor_bill_lines')->where('purchase_document_id', $bill->id)->delete();
+        DB::table('vendor_bill_lines')->insert([
+            ['purchase_document_id' => $bill->id, 'account_name' => 'M-16 - M- Transportation', 'amount' => 60, 'memo' => 'Transport line'],
+            ['purchase_document_id' => $bill->id, 'account_name' => 'M-17 - M- Utilities', 'amount' => 40, 'memo' => 'Utilities line'],
+        ]);
+        $payment = DB::table('payments')->first();
+        DB::table('payments')->where('id', $payment->id)->update([
+            'bill_no' => $bill->document_no, 'status' => 'released', 'approval_status' => 'Released',
+        ]);
+        $invoice = DB::table('sales_documents')->first();
+        DB::table('sales_documents')->where('id', $invoice->id)->update([
+            'document_date' => '2026-11-05', 'status' => 'paid', 'posting_status' => 'unposted',
+            'journal_entry_id' => null, 'grand_total' => 112, 'freight_total' => 0,
+            'tax_total' => 12, 'vatable_amount' => 100, 'currency' => 'PHP', 'ar_account_code' => 'AR_TRADE_BI',
+        ]);
+
+        $url = route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']);
+        $rows = collect($this->get($url)->assertOk()->original->getData()['rows'])->filter(function ($row) { return isset($row['NUM']); });
+        $this->assertEquals(60, $rows->firstWhere('ACCOUNT', 'M-16 - M- Transportation')['DEBIT']);
+        $this->assertEquals(40, $rows->firstWhere('ACCOUNT', 'M-17 - M- Utilities')['DEBIT']);
+        $this->assertSame('Transport line', $rows->firstWhere('ACCOUNT', 'M-16 - M- Transportation')['MEMO']);
+        $this->assertSame($payment->voucher_no, $rows->firstWhere('ACCOUNT', 'M-16 - M- Transportation')['CV#']);
+        $this->assertTrue($rows->contains(function ($row) use ($invoice) { return $row['NUM'] === $invoice->document_no && $row['TYPE'] === 'Invoice'; }));
+
+        $journal = DB::table('journal_entries')->insertGetId(['company_id' => $bill->company_id,
+            'journal_no' => 'QA-POSTED-BILL', 'journal_date' => '2026-11-05', 'source_module' => 'AP',
+            'source_type' => 'purchase_document', 'source_id' => $bill->id, 'status' => 'posted']);
+        DB::table('journal_entry_lines')->insert([
+            ['journal_entry_id' => $journal, 'account_id' => $rent, 'debit' => 100, 'credit' => 0],
+            ['journal_entry_id' => $journal, 'account_id' => $ap, 'debit' => 0, 'credit' => 100],
+        ]);
+        $rows = collect($this->get($url)->assertOk()->original->getData()['rows'])->filter(function ($row) use ($bill) {
+            return ($row['BILL #'] ?? '') === $bill->document_no;
+        });
+        $this->assertCount(2, $rows);
+    }
+
     public function test_existing_bill_other_expenses_are_broken_out_by_account_and_line_description()
     {
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
