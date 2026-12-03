@@ -1008,6 +1008,22 @@ class PostingService
                 ->where('company_id', $companyId)
                 ->where('control_key', $key)
                 ->value('account_id');
+            if ($key === 'input_vat' && $accountId) {
+                $configured = DB::table('accounts')->where('company_id', $companyId)
+                    ->where('id', $accountId)->first(['name']);
+                if (!$configured || !preg_match('/(?:vat.*input|input.*vat)/i', $configured->name)) {
+                    $inputVat = DB::table('accounts')->where('company_id', $companyId)
+                        ->where(function ($query) {
+                            $query->where('name', 'like', '%Vat Input%')
+                                ->orWhere('name', 'like', '%Input Vat%');
+                        })->where('type', 'like', '%Asset%')->value('id');
+                    if ($inputVat) {
+                        DB::table('accounting_control_accounts')->where('company_id', $companyId)
+                            ->where('control_key', $key)->update(['account_id' => $inputVat, 'updated_at' => now()]);
+                        $accountId = $inputVat;
+                    }
+                }
+            }
             if ($accountId) {
                 return $accountId;
             }

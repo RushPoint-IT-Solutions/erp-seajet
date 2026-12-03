@@ -20,12 +20,19 @@ class TransactionDetailByAccountTest extends TestCase
             'code' => 'M-16', 'name' => 'M- Transportation', 'type' => 'Expenses']);
         $utilities = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category,
             'code' => 'M-17', 'name' => 'M- Utilities', 'type' => 'Expenses']);
+        $vat = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category,
+            'code' => 'QA-VAT', 'name' => 'Vat Input Tax', 'type' => 'Other Current Asset']);
+        $depreciation = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category,
+            'code' => 'QA-DEP', 'name' => 'Acc. Depn-Furn & Equip', 'type' => 'Fixed Asset']);
+        DB::table('accounting_control_accounts')->updateOrInsert(
+            ['company_id' => $bill->company_id, 'control_key' => 'input_vat'], ['account_id' => $depreciation]
+        );
         $ap = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category,
             'code' => 'QA-AP-BDO', 'name' => 'A/P Trade BDO', 'type' => 'Liabilities']);
         DB::table('purchase_documents')->where('id', $bill->id)->update([
             'document_date' => '2026-11-05', 'status' => 'paid', 'posting_status' => 'unposted',
-            'journal_entry_id' => null, 'ap_account' => 'A/P Trade BDO', 'gross_amount' => 100,
-            'subtotal' => 100, 'tax_total' => 0, 'withholding_tax_amount' => 0, 'grand_total' => 100,
+            'journal_entry_id' => null, 'ap_account' => 'A/P Trade BDO', 'gross_amount' => 112,
+            'subtotal' => 100, 'tax_total' => 12, 'withholding_tax_amount' => 0, 'grand_total' => 112,
             'currency' => 'PHP', 'memo' => 'Recorded bill description',
         ]);
         DB::table('vendor_bill_lines')->where('purchase_document_id', $bill->id)->delete();
@@ -48,9 +55,17 @@ class TransactionDetailByAccountTest extends TestCase
         $rows = collect($this->get($url)->assertOk()->original->getData()['rows'])->filter(function ($row) { return isset($row['NUM']); });
         $this->assertEquals(60, $rows->firstWhere('ACCOUNT', 'M-16 - M- Transportation')['DEBIT']);
         $this->assertEquals(40, $rows->firstWhere('ACCOUNT', 'M-17 - M- Utilities')['DEBIT']);
+        $this->assertEquals(12, $rows->firstWhere('ACCOUNT', 'QA-VAT - Vat Input Tax')['DEBIT']);
+        $this->assertNull($rows->firstWhere('ACCOUNT', 'QA-DEP - Acc. Depn-Furn & Equip'));
         $this->assertSame('Transport line', $rows->firstWhere('ACCOUNT', 'M-16 - M- Transportation')['MEMO']);
         $this->assertSame($payment->voucher_no, $rows->firstWhere('ACCOUNT', 'M-16 - M- Transportation')['CV#']);
         $this->assertTrue($rows->contains(function ($row) use ($invoice) { return $row['NUM'] === $invoice->document_no && $row['TYPE'] === 'Invoice'; }));
+
+        $controlAccount = new \ReflectionMethod(\App\Services\Accounting\PostingService::class, 'controlAccount');
+        $controlAccount->setAccessible(true);
+        $this->assertEquals($vat, $controlAccount->invoke(app(\App\Services\Accounting\PostingService::class), $bill->company_id, 'input_vat'));
+        $this->assertEquals($vat, DB::table('accounting_control_accounts')->where('company_id', $bill->company_id)
+            ->where('control_key', 'input_vat')->value('account_id'));
 
         $journal = DB::table('journal_entries')->insertGetId(['company_id' => $bill->company_id,
             'journal_no' => 'QA-POSTED-BILL', 'journal_date' => '2026-11-05', 'source_module' => 'AP',

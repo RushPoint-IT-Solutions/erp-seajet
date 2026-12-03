@@ -25,6 +25,10 @@ class RecordedDocumentLines
         $controls = Schema::hasTable('accounting_control_accounts')
             ? DB::table('accounting_control_accounts')->where('company_id', $companyId)
                 ->pluck('account_id', 'control_key') : collect();
+        $inputVat = $accounts->first(function ($account) {
+            return preg_match('/(?:vat.*input|input.*vat)/i', $account->name)
+                && stripos($account->type, 'asset') !== false;
+        }) ?: $byId->get($controls->get('input_vat'));
         $lines = collect();
 
         if (Schema::hasTable('purchase_documents')) {
@@ -71,7 +75,7 @@ class RecordedDocumentLines
                 $tax = max(0, (float) $bill->tax_total);
                 if ($tax > 0) {
                     $this->add($lines, $bill, 'purchase_document', 'AP', -$bill->id,
-                        $byId->get($controls->get('input_vat')), 'Input VAT', $tax * $rate, 0, $bill->memo ?: $bill->remarks);
+                        $inputVat, 'Input VAT', $tax * $rate, 0, $bill->memo ?: $bill->remarks);
                 }
                 $withholding = max(0, (float) $bill->withholding_tax_amount);
                 if ($withholding > 0) {
