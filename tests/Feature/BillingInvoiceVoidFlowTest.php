@@ -240,8 +240,13 @@ class BillingInvoiceVoidFlowTest extends TestCase
         }));
         $salesCard = collect($workbookData['summaryCards'])->firstWhere('label', 'Sales Book');
         $expectedSales = DB::table('sales_documents')
+            ->where('company_id', $invoice->company_id)
             ->whereNotIn('status', ['cancelled', 'voided'])
-            ->sum('grand_total');
+            ->get()->sum(function ($document) {
+                $rate = strtoupper((string) $document->currency) === 'USD'
+                    ? (float) (($document->usd_to_php_rate ?? 0) ?: ($document->exchange_rate ?? 0) ?: 1) : 1;
+                return round((float) $document->grand_total * $rate, 2);
+            });
         $this->assertSame('PHP '.number_format((float) $expectedSales, 2), $salesCard['value']);
 
         $journalNumbers = DB::table('journal_entries')

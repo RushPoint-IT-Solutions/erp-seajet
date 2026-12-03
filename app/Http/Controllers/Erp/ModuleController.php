@@ -1185,10 +1185,14 @@ class ModuleController extends Controller
             return null;
         }
 
-        $code = trim(strtok($label, '-'));
+        $parts = explode(' - ', $label, 2);
+        $code = trim($parts[0]);
         $query = DB::table('accounts')->where('company_id', $this->defaultCompanyId());
         if ($code !== '') {
             $query->where('code', $code);
+        }
+        if (count($parts) === 2) {
+            $query->where('name', trim($parts[1]));
         }
 
         $id = $query->value('id');
@@ -11769,7 +11773,7 @@ class ModuleController extends Controller
                 ? $this->disbursementReportColumns($definition['columns'], $rows)
                 : $definition['columns'];
             $sheets[] = [
-                'layout' => $slug === 'trial-balance' ? 'trial-balance' : null,
+                'layout' => $slug === 'trial-balance' ? 'trial-balance' : ($slug === 'transaction-detail-by-account' ? 'quickbooks' : null),
                 'name' => $definition['label'],
                 'company' => $companyName,
                 'title' => $definition['title'],
@@ -12254,14 +12258,14 @@ class ModuleController extends Controller
                 'title' => 'TRANSACTION DETAIL BY ACCOUNT',
                 'subtitle' => 'Posted entries - running balances for the selected month (PHP)',
                 'icon' => 'bi-list-columns',
-                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'NAME', 'MEMO', 'SPLIT', 'DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'],
+                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'BILL #', 'AP BANK', 'CV#', 'CV BANK', 'NAME', 'MEMO', 'CLASS', 'CLR', 'SPLIT', 'DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE', 'WARNING'],
             ],
             'general-ledger' => [
                 'label' => 'GENERAL LEDGER',
                 'title' => 'GENERAL LEDGER',
                 'subtitle' => 'For the selected period',
                 'icon' => 'bi-journal-text',
-                'columns' => ['MONTH', 'SOURCE', 'DEBIT', 'CREDIT'],
+                'columns' => ['MONTH', 'SOURCE', 'BILL #', 'DEBIT', 'CREDIT'],
             ],
             'bank-recon' => [
                 'label' => 'BANK RECON',
@@ -12275,14 +12279,14 @@ class ModuleController extends Controller
                 'title' => 'CASH DISBURSEMENT BOOK',
                 'subtitle' => 'For the selected period',
                 'icon' => 'bi-credit-card-2-front',
-                'columns' => ['DATE', 'CV#', 'CHECK#', 'STATUS', 'PAYEE', 'PARTICULARS', 'CASH IN BANK- PESO', 'CASH IN BANK-USD (PHP EQUIVALENT)', 'ACCOUNTS PAYABLE- TRADE', 'ADVANCES TO SUPPLIERS', 'INPUT VAT', 'WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'OTHER EXPENSE'],
+                'columns' => ['DATE', 'CV#', 'BILL #', 'CHECK#', 'STATUS', 'PAYEE', 'PARTICULARS', 'CASH IN BANK- PESO', 'CASH IN BANK-USD (PHP EQUIVALENT)', 'ACCOUNTS PAYABLE- TRADE', 'ADVANCES TO SUPPLIERS', 'INPUT VAT', 'WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'OTHER EXPENSE'],
             ],
             'general-journal' => [
                 'label' => 'GENERAL JOURNAL',
                 'title' => 'GENERAL JOURNAL BOOK',
                 'subtitle' => 'For the selected period',
                 'icon' => 'bi-journal-check',
-                'columns' => ['DATE', 'JV NO', 'PAYEE', 'ACCOUNT TITLE/PARTICULARS', 'CASH IN BANK-PHP', 'A/P TRADE - PHP', 'REIMBURSABLE CHARGES', 'VAT INPUT', 'EXPANDED WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'DEBIT', 'CREDIT'],
+                'columns' => ['DATE', 'JV NO', 'BILL #', 'PAYEE', 'ACCOUNT TITLE/PARTICULARS', 'CASH IN BANK-PHP', 'A/P TRADE - PHP', 'REIMBURSABLE CHARGES', 'VAT INPUT', 'EXPANDED WITHHOLDING TAX PAYABLE', 'BANK CHARGES', 'DEBIT', 'CREDIT'],
             ],
             'soa' => [
                 'label' => 'SOA', 'title' => 'STATEMENT OF ACCOUNT BOOK',
@@ -12895,12 +12899,38 @@ class ModuleController extends Controller
 
     private function transactionDetailByAccountRows($period)
     {
-        $lines = $this->postedWorkbookLines($period, false);
+        $lines = $this->postedWorkbookLines($period, false)->concat(
+            app(\App\Services\Reports\RecordedDocumentLines::class)
+                ->forMonth($this->defaultCompanyId(), $period, $this->trialBalanceBank())
+        );
         $splits = $lines->groupBy('journal_entry_id')->map(function ($journalLines) {
             return $journalLines->pluck('account_name')->unique()->values();
         });
+        $postedJournalIds = $lines->pluck('journal_entry_id')->filter(function ($id) { return $id > 0; })->unique()->all();
+        $postedTotals = $postedJournalIds ? DB::table('journal_entry_lines')
+            ->whereIn('journal_entry_id', $postedJournalIds)
+            ->select('journal_entry_id', DB::raw('SUM(debit) as debit'), DB::raw('SUM(credit) as credit'))
+            ->groupBy('journal_entry_id')->get()->keyBy('journal_entry_id') : collect();
+        $imbalances = $lines->groupBy('journal_entry_id')->map(function ($journalLines, $journalId) use ($postedTotals) {
+            $debitCents = (int) round($journalLines->sum('debit') * 100);
+            $creditCents = (int) round($journalLines->sum('credit') * 100);
+            if ($debitCents === $creditCents) { return null; }
+            $first = $journalLines->first();
+            $reference = $first->report_num ?? ($first->reference_no ?: $first->journal_no);
+            $posted = $postedTotals->get($journalId);
+            $cause = !$posted ? 'Recorded document amounts do not balance.'
+                : ((int) round($posted->debit * 100) === (int) round($posted->credit * 100)
+                    ? 'A counterpart line was excluded by the report or bank filter.'
+                    : 'The posted journal itself does not balance.');
+            return ($first->report_type ?? ($first->source_module ?: 'Journal')).' '.$reference
+                .' — Debit PHP '.number_format($debitCents / 100, 2)
+                .', Credit PHP '.number_format($creditCents / 100, 2)
+                .', difference PHP '.number_format(($debitCents - $creditCents) / 100, 2)
+                .'. '.$cause;
+        })->filter();
         $rows = [];
-        $grandTotal = 0;
+        $grandDebit = 0;
+        $grandCredit = 0;
         foreach ($lines->sortBy(function ($line) {
             return $line->account_code.'|'.$line->account_name.'|'.$line->journal_date.'|'.str_pad((string) $line->journal_entry_id, 12, '0', STR_PAD_LEFT);
         })->groupBy(function ($line) {
@@ -12920,59 +12950,50 @@ class ModuleController extends Controller
                 })->values();
                 $rows[] = [
                     'ACCOUNT' => $account,
-                    'TYPE' => $line->source_module ?: ($line->source_type ?: 'Journal'),
+                    'TYPE' => $line->report_type ?? ($line->source_module ?: ($line->source_type ?: 'Journal')),
                     'DATE' => $line->journal_date,
-                    'NUM' => $line->reference_no ?: $line->journal_no,
+                    'NUM' => $line->report_num ?? ($line->reference_no ?: $line->journal_no),
+                    'BILL #' => $line->report_bill_no ?? '',
+                    'AP BANK' => $line->report_ap_bank ?? '',
+                    'CV#' => $line->report_cv_no ?? '',
+                    'CV BANK' => $line->report_cv_bank ?? '',
                     'NAME' => $line->report_payee ?: $line->payee,
                     'MEMO' => $line->report_description ?? ($line->description ?: $line->memo),
+                    'CLASS' => $line->class_code ?? '',
+                    'CLR' => '',
                     'SPLIT' => $otherAccounts->count() === 1 ? $otherAccounts->first() : ($otherAccounts->isEmpty() ? '' : '-SPLIT-'),
                     'DEBIT' => (float) $line->debit, 'CREDIT' => (float) $line->credit,
                     'AMOUNT' => $amount, 'BALANCE' => $balance,
+                    'WARNING' => $imbalances->get($line->journal_entry_id, ''),
+                    '_warning_reason' => $imbalances->get($line->journal_entry_id, ''),
                 ];
             }
             $rows[] = ['ACCOUNT' => 'Total '.$account, 'DEBIT' => $debit, 'CREDIT' => $credit,
                 'AMOUNT' => $balance, 'BALANCE' => $balance, '_subtotal' => true];
-            $grandTotal += $balance;
+            $grandDebit += $debit;
+            $grandCredit += $credit;
         }
         if ($rows) {
-            $rows[] = ['ACCOUNT' => 'TOTAL', 'AMOUNT' => $grandTotal, '_subtotal' => true];
+            $debitCents = (int) round($grandDebit * 100);
+            $creditCents = (int) round($grandCredit * 100);
+            $net = ($debitCents - $creditCents) / 100;
+            $warning = $net != 0 ? 'Total Debit and Credit differ by PHP '.number_format($net, 2).'. '
+                .($imbalances->isEmpty() ? 'Review source amount rounding.' : 'Check the highlighted transactions.') : '';
+            $rows[] = ['ACCOUNT' => 'TOTAL', 'DEBIT' => $debitCents / 100,
+                'CREDIT' => $creditCents / 100, 'AMOUNT' => $net, 'BALANCE' => $net,
+                'WARNING' => $warning, '_warning_reason' => $warning, '_subtotal' => true];
         }
         return $rows;
     }
 
     private function generalLedgerWorkbookRows($period)
     {
-        if (!Schema::hasTable('journal_entry_lines') || !Schema::hasTable('journal_entries')) {
-            return [];
-        }
-
-        $query = DB::table('journal_entry_lines')
-            ->join('journal_entries', 'journal_entries.id', '=', 'journal_entry_lines.journal_entry_id')
-            ->leftJoin('accounts', 'accounts.id', '=', 'journal_entry_lines.account_id')
-            ->where('journal_entries.company_id', $this->defaultCompanyId())
-            ->when($period, function ($query) use ($period) {
-                $this->applyMonthFilter($query, 'journal_entries.journal_date', $period);
-            });
-
-        $this->excludeVoidedSalesDocumentJournals($query);
-
-        return $query
-            ->orderBy('journal_entries.journal_date')
-            ->orderBy('journal_entry_lines.id')
-            ->limit(500)
-            ->get([
-                'journal_entries.journal_date',
-                'journal_entries.journal_no',
-                'journal_entries.source_module',
-                'accounts.name as account_name',
-                'journal_entry_lines.description',
-                'journal_entry_lines.debit',
-                'journal_entry_lines.credit',
-            ])
+        return $this->postedWorkbookLines($period, false)
             ->map(function ($line) {
                 return [
                     'MONTH' => $line->journal_date ? date('F', strtotime($line->journal_date)) : '',
-                    'SOURCE' => trim(($line->source_module ?: 'GL').' '.$line->journal_no.' '.($line->account_name ?: '').' '.($line->description ?: '')),
+                    'SOURCE' => trim(($line->source_module ?: 'GL').' '.$line->journal_no.' '.($line->account_name ?: '').' '.($line->report_description ?: ($line->description ?: $line->memo))),
+                    'BILL #' => $line->report_bill_no ?? '',
                     'DEBIT' => (float) $line->debit,
                     'CREDIT' => (float) $line->credit,
                 ];
@@ -13058,7 +13079,7 @@ class ModuleController extends Controller
         $bookLines = $this->postedWorkbookLines($period)->where('book_column', 'CASH DISBURSEMENT BOOK')
             ->groupBy(function ($line) { return $line->report_payment_id ?? $line->source_id; });
 
-        return DB::table('payments')
+        $payments = DB::table('payments')
             ->leftJoin('suppliers', 'suppliers.id', '=', 'payments.supplier_id')
             ->where('payments.company_id', $this->defaultCompanyId())
             ->when($banks->isNotEmpty(), function ($query) use ($banks) {
@@ -13069,14 +13090,27 @@ class ModuleController extends Controller
             })
             ->orderBy('payments.payment_date')
             ->orderBy('payments.id')
-            ->get($this->paymentReportColumns())
+            ->get($this->paymentReportColumns());
+        $applicationBillNumbers = Schema::hasTable('payment_applications') && Schema::hasTable('purchase_documents')
+            ? DB::table('payment_applications')
+                ->join('purchase_documents', 'purchase_documents.id', '=', 'payment_applications.purchase_document_id')
+                ->where('purchase_documents.company_id', $this->defaultCompanyId())
+                ->whereIn('payment_applications.payment_id', $payments->pluck('id')->all())
+                ->where('payment_applications.amount_applied', '>', 0)
+                ->orderBy('payment_applications.id')
+                ->get(['payment_applications.payment_id', 'purchase_documents.document_no'])
+                ->groupBy('payment_id')->map(function ($applications) {
+                    return $applications->pluck('document_no')->filter()->unique()->implode(', ');
+                }) : collect();
+
+        return $payments
             ->filter(function ($payment) {
                 $statuses = [strtolower(trim((string) $payment->status)), strtolower(trim((string) $payment->approval_status))];
                 return !in_array('deleted', $statuses, true)
                     && (!empty($payment->cancelled_check)
                         || count(array_intersect($statuses, ['cancelled', 'canceled', 'voided', 'void', 'released', 'posted'])) > 0);
             })
-            ->map(function ($payment) use ($bookLines) {
+            ->map(function ($payment) use ($bookLines, $applicationBillNumbers) {
                 $cancelledStatuses = ['cancelled', 'canceled', 'voided', 'void'];
                 $cancelled = in_array(strtolower(trim((string) $payment->status)), $cancelledStatuses, true)
                     || in_array(strtolower(trim((string) $payment->approval_status)), $cancelledStatuses, true)
@@ -13108,6 +13142,7 @@ class ModuleController extends Controller
                 return array_merge([
                     'DATE' => $payment->payment_date,
                     'CV#' => $payment->voucher_no ?? $payment->payment_no,
+                    'BILL #' => $applicationBillNumbers->get($payment->id) ?: trim((string) ($payment->bill_no ?? '')),
                     'CHECK#' => (string) ($payment->check_no ?? ''),
                     'STATUS' => $cancelled ? 'Cancelled' : ucwords(str_replace('_', ' ', (string) ($payment->status ?: 'Active'))),
                     'PAYEE' => $payment->supplier_name,
@@ -13188,7 +13223,7 @@ class ModuleController extends Controller
             'journal_entries.source_type', 'journal_entries.source_id', 'journal_entries.source_module',
             'journal_entry_lines.customer_id', 'journal_entry_lines.supplier_id',
             'accounts.code as account_code', 'accounts.name as account_name',
-            'journal_entry_lines.description', 'journal_entry_lines.debit', 'journal_entry_lines.credit',
+            'journal_entry_lines.description', 'journal_entry_lines.class_code', 'journal_entry_lines.debit', 'journal_entry_lines.credit',
         ]);
         return app(BooksOfAccounts::class)->annotate($lines, $this->defaultCompanyId(), $this->trialBalanceBank(), $projectSettlements);
     }
@@ -13211,7 +13246,7 @@ class ModuleController extends Controller
             $account = strtoupper((string) $line->account_name);
             $amount = (float) $line->debit - (float) $line->credit;
             return [
-                'DATE' => $line->journal_date, 'JV NO' => $line->journal_no, 'PAYEE' => $line->report_payee ?: ($line->payee ?: ''),
+                'DATE' => $line->journal_date, 'JV NO' => $line->journal_no, 'BILL #' => $line->report_bill_no ?? '', 'PAYEE' => $line->report_payee ?: ($line->payee ?: ''),
                 'ACCOUNT TITLE/PARTICULARS' => $line->report_description ?: ($line->description ?: $line->memo),
                 'CASH IN BANK-PHP' => strpos($account, 'CASH') !== false ? $amount : 0,
                 'A/P TRADE - PHP' => strpos($account, 'ACCOUNTS PAYABLE') !== false || strpos($account, 'A/P') !== false ? $amount : 0,
@@ -13301,10 +13336,15 @@ class ModuleController extends Controller
         $hasImportedRows = Schema::hasTable('opening_balance_import_rows');
 
         return $query->where(function ($journals) use ($descriptionKey, $hasImportedRows) {
+            // Receipt journals are balanced source entries. A voided invoice number
+            // can be a substring of the receipt number; never drop individual lines.
+            $journals->whereIn(DB::raw('LOWER(journal_entries.source_type)'), [
+                'receipt', 'customer_receipt', 'collection',
+            ])->orWhere(function ($otherSources) use ($descriptionKey, $hasImportedRows) {
             // A/P bills and supplier payments must not be hidden by a coincidentally
-            // equal sales invoice number. Keep the legacy description checks for
-            // A/R receipts, reversals, and opening-balance import batches.
-            $journals->where(function ($payablesSource) {
+            // equal sales invoice number. Keep legacy description checks for
+            // reversals and opening-balance import batches.
+            $otherSources->where(function ($payablesSource) {
                 $payablesSource->whereIn(DB::raw('LOWER(journal_entries.source_type)'), [
                     'purchase_document', 'vendor_bill', 'payment', 'supplier_payment', 'ap_payment',
                 ]);
@@ -13339,6 +13379,7 @@ class ModuleController extends Controller
                 } else {
                     $this->excludeLegacyInactiveBillingInvoiceLines($lines);
                 }
+            });
             });
         });
     }

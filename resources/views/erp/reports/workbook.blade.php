@@ -66,6 +66,14 @@
         text-align: right;
         font-variant-numeric: tabular-nums;
     }
+    .quickbooks-paper .workbook-table { min-width: 1300px; font-size: 11px; font-family: Arial, sans-serif; }
+    .quickbooks-paper .workbook-table th { background: #fff; border: 0; border-bottom: 1px solid #999; font-weight: 700; }
+    .quickbooks-paper .workbook-table td { border: 0; }
+    .quickbooks-paper .workbook-table tr.table-secondary td { background: #fff; }
+    .quickbooks-paper .workbook-table tr.table-secondary td:first-child { background: #ffff00; font-weight: 700; }
+    .quickbooks-paper .workbook-table tr.table-light td { border-top: 1px solid #aaa; background: #fff; }
+    .quickbooks-paper .workbook-table tr.report-warning-row td { background: #fee2e2; color: #991b1b; font-weight: 700; }
+    .quickbooks-paper .workbook-table td.report-warning-cell { white-space: normal; min-width: 320px; }
     .sales-history-link { color: #1d4ed8; text-decoration: underline; }
     .workbook-trial-balance { padding: 0 24px 24px; max-width: 1000px; margin: 0 auto; border: 0; box-shadow: none; }
     .workbook-trial-balance .workbook-header { font-family: Arial, sans-serif; }
@@ -107,6 +115,8 @@
         return $amount < 0 ? '(' . number_format(abs($amount), 2) . ')' : number_format($amount, 2);
     };
     $periodLabel = preg_match('/^\d{4}-\d{2}$/', $period) ? strtoupper(date('F t, Y', strtotime($period . '-01'))) : strtoupper($period);
+    $reportWarnings = $report === 'transaction-detail-by-account'
+        ? collect($rows)->pluck('_warning_reason')->filter()->unique()->values() : collect();
 @endphp
 
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4 no-print">
@@ -179,7 +189,17 @@
         </div>
     </div>
 
-    <div class="workbook-paper {{ $report === 'trial-balance' ? 'workbook-trial-balance' : '' }}">
+    @if($reportWarnings->isNotEmpty())
+        <div class="alert alert-danger" role="alert">
+            <strong><i class="bi bi-exclamation-triangle me-1"></i>Debit and Credit warning</strong>
+            <ul class="mb-0 mt-2" style="max-height: 220px; overflow-y: auto">
+                @foreach($reportWarnings as $warning)<li>{{ $warning }}</li>@endforeach
+            </ul>
+        </div>
+    @endif
+
+    <div class="workbook-paper {{ $report === 'trial-balance' ? 'workbook-trial-balance' : ($report === 'transaction-detail-by-account' ? 'quickbooks-paper' : '') }}">
+        @if($report !== 'transaction-detail-by-account')
         <div class="workbook-header">
             <div class="workbook-company">{{ $companyName }}</div>
             <div class="workbook-title">{{ $activeReport['title'] }}</div>
@@ -206,29 +226,33 @@
                 @endif
             </div>
         </div>
+        @endif
 
         <div class="table-responsive">
             <table class="table workbook-table mb-0">
                 <thead>
                 <tr>
                     @foreach($activeReport['columns'] as $column)
-                        <th>{{ $column }}</th>
+                        <th>{{ $report === 'transaction-detail-by-account' && $column === 'ACCOUNT' ? '' : $column }}</th>
                     @endforeach
                 </tr>
                 </thead>
                 <tbody>
                 @forelse($rows as $row)
-                    <tr class="{{ !empty($row['_group']) ? 'table-secondary fw-bold' : (!empty($row['_subtotal']) ? 'table-light fw-bold' : '') }}">
+                    <tr class="{{ !empty($row['_group']) ? 'table-secondary fw-bold' : (!empty($row['_subtotal']) ? 'table-light fw-bold' : '') }} {{ !empty($row['_warning_reason']) ? 'report-warning-row' : '' }}">
                         @foreach($activeReport['columns'] as $column)
                             @php
-                                $value = $row[$column] ?? '';
-                                $isAmount = is_numeric($value) && ($report !== 'transaction-detail-by-account' || in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'], true)) && !($report === 'disbursement' && in_array($column, ['DATE', 'CV#', 'CHECK#', 'PAYEE', 'PARTICULARS'], true));
+                                $value = $report === 'transaction-detail-by-account' && $column === 'ACCOUNT' && empty($row['_group']) && empty($row['_subtotal'])
+                                    ? '' : ($row[$column] ?? '');
+                                $isAmount = is_numeric($value) && $column !== 'BILL #' && ($report !== 'transaction-detail-by-account' || in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'], true)) && !($report === 'disbursement' && in_array($column, ['DATE', 'CV#', 'CHECK#', 'PAYEE', 'PARTICULARS'], true));
                             @endphp
-                            <td class="{{ $isAmount ? 'amount' : '' }}">
+                            <td class="{{ $isAmount ? 'amount' : '' }} {{ $report === 'transaction-detail-by-account' && $column === 'WARNING' ? 'report-warning-cell' : '' }}">
                                 @if(!empty($row['_history_url']) && in_array($column, ['BILLING INVOICE', 'STATEMENT OF ACCOUNT NUMBER'], true) && (string) $value !== '')
                                     <a class="sales-history-link" href="{{ $row['_history_url'] }}" data-bs-toggle="modal" data-bs-target="#salesHistoryModal" data-history-url="{{ $row['_history_url'] }}">{{ $value }}</a>
+                                @elseif($report === 'transaction-detail-by-account' && $column === 'DATE' && $value)
+                                    {{ date('n/j/Y', strtotime($value)) }}
                                 @else
-                                    {{ $report === 'trial-balance' && $isAmount && abs((float) $value) < .005 && empty($row['_subtotal']) ? '' : ($isAmount && ($row['STATUS'] ?? '') === 'Cancelled' ? number_format((float) $value, 2) : ($isAmount ? $money($value) : $value)) }}
+                                    {{ $report === 'trial-balance' && $isAmount && abs((float) $value) < .005 && empty($row['_subtotal']) ? '' : ($isAmount && ($report === 'transaction-detail-by-account' || ($row['STATUS'] ?? '') === 'Cancelled') ? number_format((float) $value, 2) : ($isAmount ? $money($value) : $value)) }}
                                 @endif
                             </td>
                         @endforeach

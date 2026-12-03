@@ -20,6 +20,7 @@ class BooksOfAccounts
 
     public function annotate($lines, $companyId, $bank = null, $projectSettlements = true)
     {
+        $lines = $this->expandPostedBillExpenses($lines, $companyId);
         $sources = [];
         foreach (['sales_documents', 'receipts', 'payments'] as $table) {
             $types = $table === 'sales_documents'
@@ -32,12 +33,63 @@ class BooksOfAccounts
         $banks = Schema::hasTable('bank_accounts')
             ? DB::table('bank_accounts')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         $billIds = $lines->filter(function ($line) { return in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true); })->pluck('source_id')->filter()->unique()->all();
-        $paymentBillNumbers = !$projectSettlements ? $sources['payments']->pluck('bill_no')->filter()->unique()->all() : [];
+        $paymentApplications = Schema::hasTable('payment_applications')
+            ? DB::table('payment_applications')
+                ->whereIn('payment_id', $sources['payments']->keys()->all())
+                ->whereNotNull('purchase_document_id')
+                ->where('amount_applied', '>', 0)
+                ->get()->groupBy('payment_id') : collect();
+        $billIds = array_values(array_unique(array_merge($billIds, $paymentApplications->flatten(1)->pluck('purchase_document_id')->all())));
+        $paymentBillNumbers = $sources['payments']->pluck('bill_no')->filter()->unique()->all();
         $bills = Schema::hasTable('purchase_documents')
             ? DB::table('purchase_documents')->where('company_id', $companyId)->where(function ($query) use ($billIds, $paymentBillNumbers) {
                 $query->whereIn('id', $billIds)->orWhereIn('document_no', $paymentBillNumbers);
             })->get()->keyBy('id') : collect();
         $billsByNumber = $bills->keyBy('document_no');
+        $billVouchers = collect();
+        $billBanks = collect();
+        if ($bills->isNotEmpty() && Schema::hasTable('payments')) {
+            $appliedPayments = Schema::hasTable('payment_applications')
+                ? DB::table('payment_applications')->whereIn('purchase_document_id', $bills->keys()->all())
+                    ->where('amount_applied', '>', 0)->get()->groupBy('payment_id') : collect();
+            $linkedPaymentQuery = DB::table('payments')->where('company_id', $companyId)
+                ->where(function ($query) use ($bills, $appliedPayments) {
+                    $query->whereIn('bill_no', $bills->pluck('document_no')->all())
+                        ->orWhereIn('id', $appliedPayments->keys()->all());
+                })
+                ->whereNotIn(DB::raw('LOWER(status)'), ['cancelled', 'canceled', 'voided', 'void', 'deleted'])
+                ->where(function ($query) {
+                    $query->whereIn(DB::raw('LOWER(status)'), ['released', 'posted', 'paid'])
+                        ->orWhereIn(DB::raw('LOWER(approval_status)'), ['released', 'posted']);
+                });
+            if (Schema::hasTable('check_issuances')) {
+                $linkedPaymentQuery->whereNotExists(function ($checks) {
+                    $checks->select(DB::raw(1))->from('check_issuances')
+                        ->whereColumn('check_issuances.payment_id', 'payments.id')
+                        ->whereColumn('check_issuances.company_id', 'payments.company_id')
+                        ->whereColumn('check_issuances.check_no', 'payments.check_no')
+                        ->whereIn(DB::raw('LOWER(check_issuances.status)'), ['cancelled', 'canceled', 'voided', 'void']);
+                });
+            }
+            $linkedPayments = $linkedPaymentQuery->get();
+            foreach ($linkedPayments as $linkedPayment) {
+                $voucher = trim((string) ($linkedPayment->voucher_no ?: $linkedPayment->payment_no));
+                $matchedIds = $appliedPayments->get($linkedPayment->id, collect())->pluck('purchase_document_id')->all();
+                if (!$matchedIds && $billsByNumber->has($linkedPayment->bill_no)) {
+                    $matchedIds[] = $billsByNumber->get($linkedPayment->bill_no)->id;
+                }
+                foreach (array_unique($matchedIds) as $billId) {
+                    if ($voucher !== '') {
+                        $billVouchers->put($billId, $billVouchers->get($billId, collect())->push($voucher));
+                    }
+                    $paymentBank = $banks->get($linkedPayment->bank_account_id ?? null);
+                    $bankName = $paymentBank ? $this->bankName($paymentBank->bank_name) : null;
+                    if ($bankName) {
+                        $billBanks->put($billId, $billBanks->get($billId, collect())->push($bankName));
+                    }
+                }
+            }
+        }
         $billDescriptions = collect();
         if (!$projectSettlements) {
             $lineTable = Schema::hasTable('vendor_bill_lines') ? 'vendor_bill_lines'
@@ -61,9 +113,42 @@ class BooksOfAccounts
         $customers = Schema::hasTable('customers') ? DB::table('customers')->where('company_id', $companyId)->get()->keyBy('id') : collect();
         foreach ($lines as $line) {
             $bill = in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true) ? $bills->get($line->source_id) : null;
+            $payment = in_array(strtolower((string) $line->source_type), ['payment', 'supplier_payment', 'ap_payment'], true)
+                ? $sources['payments']->get($line->source_id) : null;
+            $relatedBills = $payment
+                ? $paymentApplications->get($payment->id, collect())->map(function ($application) use ($bills) {
+                    return $bills->get($application->purchase_document_id);
+                })->filter()->values() : collect();
+            if ($payment && $relatedBills->isEmpty()) {
+                $relatedBillByNumber = $billsByNumber->get($payment->bill_no ?? null);
+                if ($relatedBillByNumber) { $relatedBills->push($relatedBillByNumber); }
+            }
+            $line->report_bill_no = $bill ? (string) $bill->document_no
+                : $relatedBills->pluck('document_no')->filter()->unique()->implode(', ');
+            if ($line->report_bill_no === '' && $payment) {
+                $line->report_bill_no = trim((string) ($payment->bill_no ?? ''));
+            }
+            $line->report_cv_no = $payment
+                ? trim((string) ($payment->voucher_no ?: $payment->payment_no))
+                : ($bill ? $billVouchers->get($bill->id, collect())->unique()->implode(', ') : '');
+            $line->report_ap_bank = ($bill ? collect([$bill]) : $relatedBills)
+                ->map(function ($relatedBill) { return $this->bankName($relatedBill->ap_account ?? ''); })
+                ->filter()->unique()->implode(', ');
+            $paymentBank = $payment ? $banks->get($payment->bank_account_id ?? null) : null;
+            $line->report_cv_bank = $paymentBank ? ($this->bankName($paymentBank->bank_name) ?: '')
+                : ($bill ? $billBanks->get($bill->id, collect())->unique()->implode(', ') : '');
+            $line->report_num = $payment
+                ? trim((string) ($payment->check_no ?: ($payment->voucher_no ?: $payment->payment_no)))
+                : ($bill ? (string) $bill->document_no : ($line->reference_no ?? $line->journal_no ?? ''));
+            $sourceType = strtolower((string) $line->source_type);
+            $line->report_type = $bill ? 'Bill' : ($payment
+                ? (stripos((string) ($payment->payment_method ?? ''), 'che') !== false ? 'Bill Pmt -Cheque' : 'Bill Pmt')
+                : (in_array($sourceType, ['receipt', 'customer_receipt', 'collection'], true) ? 'Payment'
+                    : (in_array($sourceType, ['sales_document', 'invoice', 'billing_invoice'], true) ? 'Invoice'
+                        : ($line->source_module ?: ($line->source_type ?: 'Journal')))));
             $vendor = $bill ? $vendors->get($bill->supplier_id) : null;
-            $line->report_payee = $vendor ? $vendor->name : ($line->payee ?? '');
-            $line->report_description = $bill ? (trim((string) ($bill->memo ?? '')) ?: trim((string) ($bill->remarks ?? ''))) : '';
+            $line->report_payee = $vendor ? $vendor->name : ($bill->supplier_name ?? $line->payee ?? '');
+            $line->report_description = $line->report_bill_line_description ?? ($bill ? (trim((string) ($bill->memo ?? '')) ?: trim((string) ($bill->remarks ?? ''))) : '');
             if (!$projectSettlements) {
                 $type = strtolower((string) $line->source_type);
                 $source = $bill;
@@ -78,18 +163,24 @@ class BooksOfAccounts
                         break;
                     }
                 }
-                $relatedBill = $sourceTable === 'payments' ? $billsByNumber->get($source->bill_no ?? null) : null;
-                $party = $vendors->get($source->supplier_id ?? $relatedBill->supplier_id ?? $line->supplier_id ?? null)
-                    ?: $customers->get($source->customer_id ?? $line->customer_id ?? null);
-                $line->report_payee = $this->reportText($source, ['payee_snapshot']) ?: ($party ? $party->name : ($line->payee ?? ''));
+                $relatedBill = $relatedBills->first();
+                $party = $vendors->get($source->supplier_id ?? null)
+                    ?: $vendors->get($relatedBill->supplier_id ?? null)
+                    ?: $vendors->get($line->supplier_id ?? null)
+                    ?: $customers->get($source->customer_id ?? null)
+                    ?: $customers->get($line->customer_id ?? null);
+                $line->report_payee = $this->reportText($source, ['payee_snapshot'])
+                    ?: ($party ? $party->name : ($relatedBill->supplier_name ?? $line->payee ?? ''));
                 $fields = $sourceTable === 'sales_documents' ? ['description', 'remarks', 'memo'] : ['voucher_description', 'description', 'memo', 'remarks'];
                 $line->report_description = $this->reportText($source, $fields);
                 if ($line->report_description === '' && $relatedBill) {
                     $line->report_description = $this->reportText($relatedBill, ['description', 'memo', 'remarks']);
                 }
-                $vendorBill = $bill ?: $relatedBill;
-                if ($vendorBill && $billDescriptions->get($vendorBill->id, '') !== '') {
-                    $billDescription = $billDescriptions->get($vendorBill->id);
+                $vendorBills = $bill ? collect([$bill]) : $relatedBills;
+                $billDescription = $vendorBills->map(function ($vendorBill) use ($billDescriptions) {
+                    return $billDescriptions->get($vendorBill->id, '');
+                })->filter()->unique()->implode('; ');
+                if ($billDescription !== '' && empty($line->report_bill_line_description)) {
                     $paymentDescription = $sourceTable === 'payments'
                         ? $this->reportText($source, $fields) : '';
                     $line->report_description = $paymentDescription !== '' && $paymentDescription !== $billDescription
@@ -108,6 +199,9 @@ class BooksOfAccounts
                 }
                 if (!$source) {
                     $line->report_description = $line->description ?: ($line->memo ?? '');
+                }
+                if (!empty($line->report_bill_line_description)) {
+                    $line->report_description = $line->report_bill_line_description;
                 }
             }
             $line->book_column = $this->column($line, $sources['sales_documents']->get($line->source_id));
@@ -130,8 +224,11 @@ class BooksOfAccounts
                 : ($table ? $sources[$table]->get($first->source_id) : null);
             $receivingBank = $source ? $banks->get($source->bank_account_id ?? null) : null;
             // The receiving/payment bank takes priority over the receivable's bank.
+            $paidBillBanks = in_array($sourceType, ['purchase_document', 'vendor_bill', 'bill'], true)
+                ? $billBanks->get($first->source_id, collect())->unique() : collect();
             $journalBanks = $receivingBank ? collect([$this->bankName($receivingBank->bank_name)])
-                : $journalLines->map(function ($line) { return $this->bankName($line->account_name); })->filter()->unique();
+                : ($paidBillBanks->isNotEmpty() ? $paidBillBanks
+                    : $journalLines->map(function ($line) { return $this->bankName($line->account_name); })->filter()->unique());
             if ($bank && !$journalBanks->contains($bank)) {
                 continue;
             }
@@ -151,6 +248,63 @@ class BooksOfAccounts
             }
         }
         return '';
+    }
+
+    private function expandPostedBillExpenses($lines, $companyId)
+    {
+        $tables = collect(['vendor_bill_lines', 'purchase_document_lines'])->filter(function ($table) {
+            return Schema::hasTable($table) && Schema::hasColumn($table, 'account_id');
+        });
+        if ($tables->isEmpty()) { return $lines; }
+        $candidates = $lines->filter(function ($line) {
+            return in_array(strtolower((string) $line->source_type), ['purchase_document', 'vendor_bill', 'bill'], true)
+                && strpos((string) ($line->description ?? ''), 'Shipment/vendor cost - ') === 0
+                && (float) ($line->debit_total ?? $line->debit ?? 0) > 0;
+        });
+        if ($candidates->isEmpty()) { return $lines; }
+        $missingIds = $candidates->pluck('source_id')->unique()->all();
+        $billLines = collect();
+        foreach ($tables as $table) {
+            if (!$missingIds) { break; }
+            $found = DB::table($table)->whereIn('purchase_document_id', $missingIds)
+                ->where('amount', '>', 0)->orderBy('id')->get()->groupBy('purchase_document_id');
+            foreach ($found as $billId => $details) { $billLines->put($billId, $details); }
+            $missingIds = array_values(array_diff($missingIds, $found->keys()->all()));
+        }
+        $accounts = DB::table('accounts')->where('company_id', $companyId)
+            ->whereIn('id', $billLines->flatten(1)->pluck('account_id')->filter()->unique()->all())
+            ->get(['id', 'code', 'name'])->keyBy('id');
+        $candidateCounts = $candidates->groupBy('journal_entry_id')->map->count();
+        $candidateHashes = array_fill_keys($candidates->map(function ($line) { return spl_object_hash($line); })->all(), true);
+        $expanded = collect();
+        foreach ($lines as $line) {
+            $details = $billLines->get($line->source_id ?? null, collect());
+            $isCandidate = isset($candidateHashes[spl_object_hash($line)]);
+            if (!$isCandidate || ($candidateCounts->get($line->journal_entry_id) !== 1) || $details->count() < 2) {
+                $expanded->push($line);
+                continue;
+            }
+            $total = (float) $details->sum('amount');
+            $remaining = (float) ($line->debit_total ?? $line->debit);
+            foreach ($details->values() as $index => $detail) {
+                $amount = $index === $details->count() - 1
+                    ? $remaining : round((float) ($line->debit_total ?? $line->debit) * (float) $detail->amount / $total, 4);
+                $remaining -= $amount;
+                if ($amount <= 0) { continue; }
+                $part = clone $line;
+                $account = $accounts->get($detail->account_id);
+                if ($account) {
+                    $part->account_id = $account->id;
+                    $part->account_code = $account->code;
+                    $part->account_name = $account->name;
+                }
+                if (property_exists($part, 'debit')) { $part->debit = $amount; }
+                if (property_exists($part, 'debit_total')) { $part->debit_total = $amount; }
+                $part->report_bill_line_description = trim((string) ($detail->memo ?: ($detail->description ?? '')));
+                $expanded->push($part);
+            }
+        }
+        return $expanded;
     }
 
     private function isPayable($line)
