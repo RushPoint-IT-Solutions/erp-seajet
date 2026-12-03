@@ -12258,7 +12258,7 @@ class ModuleController extends Controller
                 'title' => 'TRANSACTION DETAIL BY ACCOUNT',
                 'subtitle' => 'Posted entries - running balances for the selected month (PHP)',
                 'icon' => 'bi-list-columns',
-                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'BILL #', 'CV#', 'NAME', 'MEMO', 'CLASS', 'CLR', 'SPLIT', 'AMOUNT', 'BALANCE'],
+                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'BILL #', 'AP BANK', 'CV#', 'CV BANK', 'NAME', 'MEMO', 'CLASS', 'CLR', 'SPLIT', 'DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE', 'WARNING'],
             ],
             'general-ledger' => [
                 'label' => 'GENERAL LEDGER',
@@ -12906,8 +12906,31 @@ class ModuleController extends Controller
         $splits = $lines->groupBy('journal_entry_id')->map(function ($journalLines) {
             return $journalLines->pluck('account_name')->unique()->values();
         });
+        $postedJournalIds = $lines->pluck('journal_entry_id')->filter(function ($id) { return $id > 0; })->unique()->all();
+        $postedTotals = $postedJournalIds ? DB::table('journal_entry_lines')
+            ->whereIn('journal_entry_id', $postedJournalIds)
+            ->select('journal_entry_id', DB::raw('SUM(debit) as debit'), DB::raw('SUM(credit) as credit'))
+            ->groupBy('journal_entry_id')->get()->keyBy('journal_entry_id') : collect();
+        $imbalances = $lines->groupBy('journal_entry_id')->map(function ($journalLines, $journalId) use ($postedTotals) {
+            $debitCents = (int) round($journalLines->sum('debit') * 100);
+            $creditCents = (int) round($journalLines->sum('credit') * 100);
+            if ($debitCents === $creditCents) { return null; }
+            $first = $journalLines->first();
+            $reference = $first->report_num ?? ($first->reference_no ?: $first->journal_no);
+            $posted = $postedTotals->get($journalId);
+            $cause = !$posted ? 'Recorded document amounts do not balance.'
+                : ((int) round($posted->debit * 100) === (int) round($posted->credit * 100)
+                    ? 'A counterpart line was excluded by the report or bank filter.'
+                    : 'The posted journal itself does not balance.');
+            return ($first->report_type ?? ($first->source_module ?: 'Journal')).' '.$reference
+                .' — Debit PHP '.number_format($debitCents / 100, 2)
+                .', Credit PHP '.number_format($creditCents / 100, 2)
+                .', difference PHP '.number_format(($debitCents - $creditCents) / 100, 2)
+                .'. '.$cause;
+        })->filter();
         $rows = [];
-        $grandTotal = 0;
+        $grandDebit = 0;
+        $grandCredit = 0;
         foreach ($lines->sortBy(function ($line) {
             return $line->account_code.'|'.$line->account_name.'|'.$line->journal_date.'|'.str_pad((string) $line->journal_entry_id, 12, '0', STR_PAD_LEFT);
         })->groupBy(function ($line) {
@@ -12931,7 +12954,9 @@ class ModuleController extends Controller
                     'DATE' => $line->journal_date,
                     'NUM' => $line->report_num ?? ($line->reference_no ?: $line->journal_no),
                     'BILL #' => $line->report_bill_no ?? '',
+                    'AP BANK' => $line->report_ap_bank ?? '',
                     'CV#' => $line->report_cv_no ?? '',
+                    'CV BANK' => $line->report_cv_bank ?? '',
                     'NAME' => $line->report_payee ?: $line->payee,
                     'MEMO' => $line->report_description ?? ($line->description ?: $line->memo),
                     'CLASS' => $line->class_code ?? '',
@@ -12939,14 +12964,24 @@ class ModuleController extends Controller
                     'SPLIT' => $otherAccounts->count() === 1 ? $otherAccounts->first() : ($otherAccounts->isEmpty() ? '' : '-SPLIT-'),
                     'DEBIT' => (float) $line->debit, 'CREDIT' => (float) $line->credit,
                     'AMOUNT' => $amount, 'BALANCE' => $balance,
+                    'WARNING' => $imbalances->get($line->journal_entry_id, ''),
+                    '_warning_reason' => $imbalances->get($line->journal_entry_id, ''),
                 ];
             }
             $rows[] = ['ACCOUNT' => 'Total '.$account, 'DEBIT' => $debit, 'CREDIT' => $credit,
                 'AMOUNT' => $balance, 'BALANCE' => $balance, '_subtotal' => true];
-            $grandTotal += $balance;
+            $grandDebit += $debit;
+            $grandCredit += $credit;
         }
         if ($rows) {
-            $rows[] = ['ACCOUNT' => 'TOTAL', 'AMOUNT' => $grandTotal, '_subtotal' => true];
+            $debitCents = (int) round($grandDebit * 100);
+            $creditCents = (int) round($grandCredit * 100);
+            $net = ($debitCents - $creditCents) / 100;
+            $warning = $net != 0 ? 'Total Debit and Credit differ by PHP '.number_format($net, 2).'. '
+                .($imbalances->isEmpty() ? 'Review source amount rounding.' : 'Check the highlighted transactions.') : '';
+            $rows[] = ['ACCOUNT' => 'TOTAL', 'DEBIT' => $debitCents / 100,
+                'CREDIT' => $creditCents / 100, 'AMOUNT' => $net, 'BALANCE' => $net,
+                'WARNING' => $warning, '_warning_reason' => $warning, '_subtotal' => true];
         }
         return $rows;
     }
@@ -13301,10 +13336,15 @@ class ModuleController extends Controller
         $hasImportedRows = Schema::hasTable('opening_balance_import_rows');
 
         return $query->where(function ($journals) use ($descriptionKey, $hasImportedRows) {
+            // Receipt journals are balanced source entries. A voided invoice number
+            // can be a substring of the receipt number; never drop individual lines.
+            $journals->whereIn(DB::raw('LOWER(journal_entries.source_type)'), [
+                'receipt', 'customer_receipt', 'collection',
+            ])->orWhere(function ($otherSources) use ($descriptionKey, $hasImportedRows) {
             // A/P bills and supplier payments must not be hidden by a coincidentally
-            // equal sales invoice number. Keep the legacy description checks for
-            // A/R receipts, reversals, and opening-balance import batches.
-            $journals->where(function ($payablesSource) {
+            // equal sales invoice number. Keep legacy description checks for
+            // reversals and opening-balance import batches.
+            $otherSources->where(function ($payablesSource) {
                 $payablesSource->whereIn(DB::raw('LOWER(journal_entries.source_type)'), [
                     'purchase_document', 'vendor_bill', 'payment', 'supplier_payment', 'ap_payment',
                 ]);
@@ -13339,6 +13379,7 @@ class ModuleController extends Controller
                 } else {
                     $this->excludeLegacyInactiveBillingInvoiceLines($lines);
                 }
+            });
             });
         });
     }

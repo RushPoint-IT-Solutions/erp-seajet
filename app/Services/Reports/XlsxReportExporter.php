@@ -107,8 +107,8 @@ class XlsxReportExporter
         $xml .= '<sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>';
         $xml .= '<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="3" customWidth="1"/>';
         $widths = ['ACCOUNT' => 36, 'TYPE' => 18, 'DATE' => 12, 'NUM' => 16, 'BILL #' => 18,
-            'CV#' => 18, 'NAME' => 32, 'MEMO' => 55, 'CLASS' => 14, 'CLR' => 7,
-            'SPLIT' => 32, 'AMOUNT' => 16, 'BALANCE' => 16];
+            'AP BANK' => 16, 'CV#' => 18, 'CV BANK' => 16, 'NAME' => 32, 'MEMO' => 55, 'CLASS' => 14, 'CLR' => 7,
+            'SPLIT' => 32, 'DEBIT' => 16, 'CREDIT' => 16, 'AMOUNT' => 16, 'BALANCE' => 16, 'WARNING' => 62];
         foreach (array_merge(['ACCOUNT'], $columns) as $index => $column) {
             $xml .= '<col min="'.($index + 2).'" max="'.($index + 2).'" width="'.($widths[$column] ?? 16).'" customWidth="1"/>';
         }
@@ -119,17 +119,19 @@ class XlsxReportExporter
         foreach ($rows as $index => $row) {
             $group = !empty($row['_group']);
             $subtotal = !empty($row['_subtotal']);
+            $warning = !empty($row['_warning_reason']);
             $cells = [['value' => '', 'style' => 7], [
                 'value' => ($group || $subtotal) ? ($row['ACCOUNT'] ?? '') : '',
-                'style' => $group ? 9 : ($subtotal ? 8 : 7),
+                'style' => $warning ? 12 : ($group ? 9 : ($subtotal ? 8 : 7)),
             ]];
             foreach ($columns as $column) {
-                $value = ($group || $subtotal) && !in_array($column, ['AMOUNT', 'BALANCE'], true)
+                $value = ($group || $subtotal) && !in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE', 'WARNING'], true)
                     ? '' : ($row[$column] ?? '');
-                $numeric = in_array($column, ['AMOUNT', 'BALANCE'], true) && is_numeric($value);
+                $numeric = in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'], true) && is_numeric($value);
                 $date = $column === 'DATE' && $this->isIsoDate($value);
                 $cells[] = ['value' => $numeric ? (float) $value : (string) $value,
-                    'style' => $date ? 11 : ($numeric ? 10 : 7), 'date' => $date];
+                    'style' => $warning ? ($date ? 14 : ($numeric ? 13 : 12)) : ($date ? 11 : ($numeric ? 10 : 7)),
+                    'date' => $date];
             }
             $xml .= $this->rowXml($index + 2, $cells);
         }
@@ -160,16 +162,17 @@ class XlsxReportExporter
     private function styles()
     {
         return $this->xmlHeader().'<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-            .'<fonts count="6">'
+            .'<fonts count="7">'
             .'<font><sz val="10"/><name val="Arial"/></font>'
             .'<font><b/><sz val="12"/><name val="Arial"/></font>'
             .'<font><b/><sz val="14"/><name val="Arial"/></font>'
             .'<font><b/><color rgb="FFFFFFFF"/><sz val="10"/><name val="Arial"/></font>'
             .'<font><sz val="8"/><name val="Arial"/></font><font><b/><sz val="8"/><name val="Arial"/></font>'
-            .'</fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>'
+            .'<font><b/><color rgb="FF991B1B"/><sz val="8"/><name val="Arial"/></font>'
+            .'</fonts><fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D4ED8"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFE4E6"/><bgColor indexed="64"/></patternFill></fill></fills>'
             .'<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFD8DDE6"/></left><right style="thin"><color rgb="FFD8DDE6"/></right><top style="thin"><color rgb="FFD8DDE6"/></top><bottom style="thin"><color rgb="FFD8DDE6"/></bottom><diagonal/></border></borders>'
             .'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-            .'<cellXfs count="12">'
+            .'<cellXfs count="15">'
             .'<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf>'
             .'<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center"/></xf>'
             .'<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center"/></xf>'
@@ -182,6 +185,9 @@ class XlsxReportExporter
             .'<xf numFmtId="49" fontId="5" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/>'
             .'<xf numFmtId="39" fontId="4" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>'
             .'<xf numFmtId="14" fontId="4" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>'
+            .'<xf numFmtId="0" fontId="6" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'
+            .'<xf numFmtId="4" fontId="6" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="top"/></xf>'
+            .'<xf numFmtId="14" fontId="6" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="top"/></xf>'
             .'</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
     }
 

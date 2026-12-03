@@ -8,6 +8,119 @@ use Tests\TestCase;
 
 class TransactionDetailByAccountTest extends TestCase
 {
+    public function test_paid_bill_uses_payment_bank_even_when_payable_account_names_another_bank()
+    {
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        Artisan::call('migrate:fresh', ['--seed' => true]);
+        $this->actingAsAdmin();
+        DB::table('journal_entry_lines')->delete();
+        DB::table('journal_entries')->delete();
+        $bill = DB::table('purchase_documents')->first();
+        DB::table('purchase_documents')->where('id', $bill->id)->update([
+            'document_date' => '2026-11-03', 'status' => 'paid', 'posting_status' => 'unposted',
+            'ap_account' => 'A/P-Trade (BDO - PHP)', 'subtotal' => 100, 'gross_amount' => 100,
+            'tax_total' => 0, 'withholding_tax_amount' => 0, 'grand_total' => 100,
+        ]);
+        $expense = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id,
+            'account_category_id' => DB::table('accounts')->value('account_category_id'),
+            'code' => 'QA-MEAL', 'name' => 'Meal Expense', 'type' => 'Expense']);
+        DB::table('vendor_bill_lines')->where('purchase_document_id', $bill->id)->delete();
+        DB::table('vendor_bill_lines')->insert(['purchase_document_id' => $bill->id,
+            'account_id' => $expense, 'amount' => 100]);
+        $bank = (array) DB::table('bank_accounts')->first();
+        unset($bank['id']);
+        $metroBank = DB::table('bank_accounts')->insertGetId(array_merge($bank,
+            ['bank_name' => 'Metrobank', 'account_no' => 'QA-METRO', 'currency' => 'PHP']));
+        $payment = DB::table('payments')->first();
+        DB::table('payments')->where('id', $payment->id)->update([
+            'bill_no' => $bill->document_no, 'voucher_no' => 'CV-MB-08366',
+            'payment_date' => '2026-11-03', 'bank_account_id' => $metroBank,
+            'amount' => 100, 'status' => 'released', 'approval_status' => 'Released',
+        ]);
+        DB::table('payment_applications')->insert(['payment_id' => $payment->id,
+            'purchase_document_id' => $bill->id, 'amount_applied' => 100]);
+        $ap = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id,
+            'account_category_id' => DB::table('accounts')->value('account_category_id'),
+            'code' => 'QA-BDO-AP', 'name' => 'A/P-Trade (BDO - PHP)', 'type' => 'Accounts Payable']);
+        $cash = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id,
+            'account_category_id' => DB::table('accounts')->value('account_category_id'),
+            'code' => 'QA-METRO-CASH', 'name' => 'Cash in Bank-Metro(PHP)', 'type' => 'Bank']);
+        $paymentJournal = DB::table('journal_entries')->insertGetId(['company_id' => $bill->company_id,
+            'journal_no' => 'QA-CV-METRO', 'journal_date' => '2026-11-03', 'source_module' => 'AP',
+            'source_type' => 'payment', 'source_id' => $payment->id, 'status' => 'posted']);
+        DB::table('journal_entry_lines')->insert([
+            ['journal_entry_id' => $paymentJournal, 'account_id' => $ap, 'debit' => 100, 'credit' => 0],
+            ['journal_entry_id' => $paymentJournal, 'account_id' => $cash, 'debit' => 0, 'credit' => 100],
+        ]);
+
+        $url = route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11']);
+        $bdo = collect($this->get($url.'&bank=BDO')->assertOk()->original->getData()['rows']);
+        $metro = collect($this->get($url.'&bank=METROBANK')->assertOk()->original->getData()['rows']);
+        $this->assertFalse($bdo->contains(function ($row) use ($bill) { return ($row['BILL #'] ?? '') === $bill->document_no; }));
+        $this->assertTrue($metro->contains(function ($row) use ($bill) { return ($row['BILL #'] ?? '') === $bill->document_no; }));
+        $billRow = $metro->first(function ($row) use ($bill) { return ($row['TYPE'] ?? '') === 'Bill' && ($row['BILL #'] ?? '') === $bill->document_no; });
+        $cvRow = $metro->first(function ($row) use ($payment) { return ($row['CV#'] ?? '') === 'CV-MB-08366' && ($row['TYPE'] ?? '') !== 'Bill'; });
+        $this->assertSame('BDO', $billRow['AP BANK']);
+        $this->assertSame('METROBANK', $billRow['CV BANK']);
+        $this->assertSame('BDO', $cvRow['AP BANK']);
+        $this->assertSame('METROBANK', $cvRow['CV BANK']);
+        $this->assertEquals($metro->last()['DEBIT'], $metro->last()['CREDIT']);
+        $this->assertEquals(0, $metro->last()['AMOUNT']);
+        $this->assertSame('', $metro->last()['WARNING']);
+        $export = $this->get(route('erp.reports.workbook-excel', ['report' => 'transaction-detail-by-account',
+            'period' => '2026-11', 'bank' => 'METROBANK']))->assertOk();
+        $path = $export->baseResponse->getFile()->getPathname();
+        $zip = new \ZipArchive();
+        try {
+            $zip->open($path);
+            $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $this->assertContains('AP BANK', $xml);
+            $this->assertContains('CV BANK', $xml);
+            $this->assertContains('<c r="O1" s="8" t="inlineStr"><is><t xml:space="preserve">DEBIT</t>', $xml);
+            $this->assertContains('<c r="P1" s="8" t="inlineStr"><is><t xml:space="preserve">CREDIT</t>', $xml);
+        } finally {
+            $zip->close();
+            @unlink($path);
+        }
+    }
+
+    public function test_voided_invoice_number_inside_receipt_number_does_not_remove_debit_lines()
+    {
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        Artisan::call('migrate:fresh', ['--seed' => true]);
+        $this->actingAsAdmin();
+        DB::table('journal_entry_lines')->delete();
+        DB::table('journal_entries')->delete();
+        $invoice = DB::table('sales_documents')->first();
+        DB::table('sales_documents')->where('id', $invoice->id)->update(['document_no' => '0046', 'status' => 'voided']);
+        $receipt = DB::table('receipts')->first();
+        DB::table('receipts')->where('id', $receipt->id)->update([
+            'receipt_no' => 'OR-MNL-0046281', 'receipt_date' => '2026-11-05', 'status' => 'posted',
+            'bank_account_id' => DB::table('bank_accounts')->value('id'),
+        ]);
+        $category = DB::table('accounts')->value('account_category_id');
+        $cash = DB::table('accounts')->insertGetId(['company_id' => $receipt->company_id,
+            'account_category_id' => $category, 'code' => 'QA-BDO-CASH', 'name' => 'Cash in Bank BDO', 'type' => 'Bank']);
+        $ar = DB::table('accounts')->insertGetId(['company_id' => $receipt->company_id,
+            'account_category_id' => $category, 'code' => 'QA-BDO-AR', 'name' => 'A/R Trade BDO', 'type' => 'Accounts Receivable']);
+        $journal = DB::table('journal_entries')->insertGetId(['company_id' => $receipt->company_id,
+            'journal_no' => 'QA-RECEIPT', 'reference_no' => 'OR-MNL-0046281',
+            'journal_date' => '2026-11-05', 'source_module' => 'AR',
+            'source_type' => 'receipt', 'source_id' => $receipt->id, 'status' => 'posted']);
+        DB::table('journal_entry_lines')->insert([
+            ['journal_entry_id' => $journal, 'account_id' => $cash,
+                'description' => 'Collection OR-MNL-0046281', 'debit' => 100, 'credit' => 0],
+            ['journal_entry_id' => $journal, 'account_id' => $ar,
+                'description' => 'Applied to BI-1289', 'debit' => 0, 'credit' => 100],
+        ]);
+        $rows = collect($this->get(route('erp.reports.workbook', ['report' => 'transaction-detail-by-account',
+            'period' => '2026-11', 'bank' => 'BDO']))->assertOk()->original->getData()['rows']);
+        $this->assertCount(2, $rows->filter(function ($row) { return ($row['NUM'] ?? '') === 'OR-MNL-0046281'; }));
+        $this->assertEquals(0, $rows->last()['AMOUNT']);
+    }
+
     public function test_recorded_bills_and_invoices_without_journals_appear_once_with_expense_accounts()
     {
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
@@ -237,7 +350,9 @@ class TransactionDetailByAccountTest extends TestCase
             $this->assertNotFalse(simplexml_load_string($zip->getFromName('xl/styles.xml')));
             $this->assertContains('<pane xSplit="2" ySplit="1"', $xml);
             $this->assertContains('<c r="F1" s="8" t="inlineStr"><is><t xml:space="preserve">BILL #</t>', $xml);
-            $this->assertContains('<c r="G1" s="8" t="inlineStr"><is><t xml:space="preserve">CV#</t>', $xml);
+            $this->assertContains('<c r="G1" s="8" t="inlineStr"><is><t xml:space="preserve">AP BANK</t>', $xml);
+            $this->assertContains('<c r="H1" s="8" t="inlineStr"><is><t xml:space="preserve">CV#</t>', $xml);
+            $this->assertContains('<c r="I1" s="8" t="inlineStr"><is><t xml:space="preserve">CV BANK</t>', $xml);
             $this->assertContains($billMemo, $xml);
             $this->assertContains($bill->document_no, $xml);
             $this->assertNotContains('Automatic settlement text', $xml);
@@ -325,6 +440,9 @@ class TransactionDetailByAccountTest extends TestCase
         $url = route('erp.reports.workbook', ['report' => 'transaction-detail-by-account']);
         $this->get($url.'?period=2026-11&bank=BDO')->assertOk()
             ->assertSee('TRANSACTION DETAIL BY ACCOUNT')->assertSee('Month')->assertSee('Metrobank')
+            ->assertSee('Debit and Credit warning')->assertSee('QA-DETAIL-0')
+            ->assertSee('difference PHP 125.00')->assertSee('The posted journal itself does not balance.')
+            ->assertSee('report-warning-row')
             ->assertViewHas('period', '2026-11')
             ->assertViewHas('rows', function ($rows) {
                 $details = collect($rows)->filter(function ($row) { return isset($row['NUM']) && strpos($row['NUM'], 'QA-DETAIL-') === 0; })->values();
@@ -333,6 +451,8 @@ class TransactionDetailByAccountTest extends TestCase
                 }
                 $subtotal = collect($rows)->firstWhere('ACCOUNT', 'Total QA-BDO - QA Expense BDO');
                 if (!$subtotal || $subtotal['AMOUNT'] !== 125.0) { return false; }
+                $total = collect($rows)->last();
+                if ($total['DEBIT'] != 125 || $total['CREDIT'] != 0 || $total['AMOUNT'] != 125) { return false; }
                 foreach ($rows as $row) {
                     if (isset($row['DATE']) && substr($row['DATE'], 0, 7) !== '2026-11') {
                         return false;
@@ -340,6 +460,21 @@ class TransactionDetailByAccountTest extends TestCase
                 }
                 return true;
             });
+        $export = $this->get(route('erp.reports.workbook-excel', [
+            'report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO',
+        ]))->assertOk();
+        $path = $export->baseResponse->getFile()->getPathname();
+        $zip = new \ZipArchive();
+        try {
+            $zip->open($path);
+            $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $this->assertTrue(strpos($xml, 'difference PHP 125.00') !== false);
+            $this->assertTrue(strpos($xml, 's="12"') !== false);
+            $this->assertTrue(strpos($zip->getFromName('xl/styles.xml'), 'FF991B1B') !== false);
+        } finally {
+            $zip->close();
+            @unlink($path);
+        }
         $this->get($url.'?period=2026-11&bank=INVALID')->assertStatus(302)->assertSessionHasErrors('bank');
         $this->get($url.'?period=2026-13')->assertStatus(302)->assertSessionHasErrors('period');
     }

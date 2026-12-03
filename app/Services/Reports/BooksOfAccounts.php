@@ -47,6 +47,7 @@ class BooksOfAccounts
             })->get()->keyBy('id') : collect();
         $billsByNumber = $bills->keyBy('document_no');
         $billVouchers = collect();
+        $billBanks = collect();
         if ($bills->isNotEmpty() && Schema::hasTable('payments')) {
             $appliedPayments = Schema::hasTable('payment_applications')
                 ? DB::table('payment_applications')->whereIn('purchase_document_id', $bills->keys()->all())
@@ -73,13 +74,19 @@ class BooksOfAccounts
             $linkedPayments = $linkedPaymentQuery->get();
             foreach ($linkedPayments as $linkedPayment) {
                 $voucher = trim((string) ($linkedPayment->voucher_no ?: $linkedPayment->payment_no));
-                if ($voucher === '') { continue; }
                 $matchedIds = $appliedPayments->get($linkedPayment->id, collect())->pluck('purchase_document_id')->all();
                 if (!$matchedIds && $billsByNumber->has($linkedPayment->bill_no)) {
                     $matchedIds[] = $billsByNumber->get($linkedPayment->bill_no)->id;
                 }
                 foreach (array_unique($matchedIds) as $billId) {
-                    $billVouchers->put($billId, $billVouchers->get($billId, collect())->push($voucher));
+                    if ($voucher !== '') {
+                        $billVouchers->put($billId, $billVouchers->get($billId, collect())->push($voucher));
+                    }
+                    $paymentBank = $banks->get($linkedPayment->bank_account_id ?? null);
+                    $bankName = $paymentBank ? $this->bankName($paymentBank->bank_name) : null;
+                    if ($bankName) {
+                        $billBanks->put($billId, $billBanks->get($billId, collect())->push($bankName));
+                    }
                 }
             }
         }
@@ -124,6 +131,12 @@ class BooksOfAccounts
             $line->report_cv_no = $payment
                 ? trim((string) ($payment->voucher_no ?: $payment->payment_no))
                 : ($bill ? $billVouchers->get($bill->id, collect())->unique()->implode(', ') : '');
+            $line->report_ap_bank = ($bill ? collect([$bill]) : $relatedBills)
+                ->map(function ($relatedBill) { return $this->bankName($relatedBill->ap_account ?? ''); })
+                ->filter()->unique()->implode(', ');
+            $paymentBank = $payment ? $banks->get($payment->bank_account_id ?? null) : null;
+            $line->report_cv_bank = $paymentBank ? ($this->bankName($paymentBank->bank_name) ?: '')
+                : ($bill ? $billBanks->get($bill->id, collect())->unique()->implode(', ') : '');
             $line->report_num = $payment
                 ? trim((string) ($payment->check_no ?: ($payment->voucher_no ?: $payment->payment_no)))
                 : ($bill ? (string) $bill->document_no : ($line->reference_no ?? $line->journal_no ?? ''));
@@ -211,8 +224,11 @@ class BooksOfAccounts
                 : ($table ? $sources[$table]->get($first->source_id) : null);
             $receivingBank = $source ? $banks->get($source->bank_account_id ?? null) : null;
             // The receiving/payment bank takes priority over the receivable's bank.
+            $paidBillBanks = in_array($sourceType, ['purchase_document', 'vendor_bill', 'bill'], true)
+                ? $billBanks->get($first->source_id, collect())->unique() : collect();
             $journalBanks = $receivingBank ? collect([$this->bankName($receivingBank->bank_name)])
-                : $journalLines->map(function ($line) { return $this->bankName($line->account_name); })->filter()->unique();
+                : ($paidBillBanks->isNotEmpty() ? $paidBillBanks
+                    : $journalLines->map(function ($line) { return $this->bankName($line->account_name); })->filter()->unique());
             if ($bank && !$journalBanks->contains($bank)) {
                 continue;
             }
