@@ -19,7 +19,13 @@ class TransactionDetailByAccountTest extends TestCase
         $bill = DB::table('purchase_documents')->first();
         DB::table('purchase_documents')->where('id', $bill->id)->update([
             'document_date' => '2026-11-05', 'memo' => 'November freight expense', 'status' => 'posted',
+            'remarks' => 'Vendor bill description',
         ]);
+        DB::table('vendor_bill_lines')->where('purchase_document_id', $bill->id)->delete();
+        DB::table('vendor_bill_lines')->insert([
+            'purchase_document_id' => $bill->id, 'memo' => 'Freight handling details', 'amount' => 100,
+        ]);
+        $billMemo = 'November freight expense; Vendor bill description; Freight handling details';
         $vendorName = DB::table('suppliers')->where('id', $bill->supplier_id)->value('name');
         $expense = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => DB::table('accounts')->value('account_category_id'), 'code' => 'QA-EXP', 'name' => 'Freight Expense', 'type' => 'Expenses']);
         $payable = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => DB::table('accounts')->value('account_category_id'), 'code' => 'QA-AP', 'name' => 'A/P Trade BDO - PHP', 'type' => 'Liabilities']);
@@ -47,8 +53,8 @@ class TransactionDetailByAccountTest extends TestCase
         $this->assertCount(4, $details);
         $this->assertEquals(0, $details->sum('AMOUNT'));
         $this->assertSame([$vendorName], $details->pluck('NAME')->unique()->values()->all());
-        $this->assertSame('November freight expense', $details->firstWhere('NUM', 'QA-BILL')['MEMO']);
-        $this->assertSame('Freight payment description', $details->firstWhere('NUM', 'QA-PAYMENT')['MEMO']);
+        $this->assertSame($billMemo, $details->firstWhere('NUM', 'QA-BILL')['MEMO']);
+        $this->assertSame($billMemo.'; Freight payment description', $details->firstWhere('NUM', 'QA-PAYMENT')['MEMO']);
         $this->assertEquals(100, $details->firstWhere('ACCOUNT', 'QA-EXP - Freight Expense')['DEBIT']);
 
         DB::table('payments')->where('id', $payment->id)->update([
@@ -57,7 +63,19 @@ class TransactionDetailByAccountTest extends TestCase
         $response = $this->get(route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
         $paymentRow = collect($response->original->getData()['rows'])->firstWhere('NUM', 'QA-PAYMENT');
         $this->assertSame('Freight Payee Snapshot', $paymentRow['NAME']);
-        $this->assertSame('November freight expense', $paymentRow['MEMO']);
+        $this->assertSame($billMemo, $paymentRow['MEMO']);
+        $export = $this->get(route('erp.reports.workbook-excel', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
+        $path = $export->baseResponse->getFile()->getPathname();
+        $zip = new \ZipArchive();
+        try {
+            $zip->open($path);
+            $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $this->assertContains($billMemo, $xml);
+            $this->assertNotContains('Automatic settlement text', $xml);
+        } finally {
+            $zip->close();
+            @unlink($path);
+        }
     }
 
     public function test_receipts_show_customer_and_applied_invoice_description_in_screen_and_excel()

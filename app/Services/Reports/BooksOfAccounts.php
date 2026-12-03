@@ -38,6 +38,21 @@ class BooksOfAccounts
                 $query->whereIn('id', $billIds)->orWhereIn('document_no', $paymentBillNumbers);
             })->get()->keyBy('id') : collect();
         $billsByNumber = $bills->keyBy('document_no');
+        $billDescriptions = collect();
+        if (!$projectSettlements) {
+            $lineTable = Schema::hasTable('vendor_bill_lines') ? 'vendor_bill_lines'
+                : (Schema::hasTable('purchase_document_lines') ? 'purchase_document_lines' : null);
+            $billLines = $lineTable ? DB::table($lineTable)->whereIn('purchase_document_id', $bills->keys()->all())
+                ->orderBy('id')->get()->groupBy('purchase_document_id') : collect();
+            $billDescriptions = $bills->map(function ($bill) use ($billLines) {
+                $parts = collect([$bill->memo ?? '', $bill->description ?? '', $bill->remarks ?? '']);
+                foreach ($billLines->get($bill->id, collect()) as $billLine) {
+                    $parts->push($this->reportText($billLine, ['memo', 'description']));
+                }
+                return $parts->map(function ($text) { return trim((string) $text); })
+                    ->filter(function ($text) { return $text !== ''; })->unique()->implode('; ');
+            });
+        }
         $receiptDocuments = !$projectSettlements && Schema::hasTable('receipt_applications') && Schema::hasTable('sales_documents')
             ? DB::table('receipt_applications')->join('sales_documents', 'sales_documents.id', '=', 'receipt_applications.sales_document_id')
                 ->where('sales_documents.company_id', $companyId)->whereIn('receipt_applications.receipt_id', $sources['receipts']->keys()->all())
@@ -71,6 +86,14 @@ class BooksOfAccounts
                 $line->report_description = $this->reportText($source, $fields);
                 if ($line->report_description === '' && $relatedBill) {
                     $line->report_description = $this->reportText($relatedBill, ['description', 'memo', 'remarks']);
+                }
+                $vendorBill = $bill ?: $relatedBill;
+                if ($vendorBill && $billDescriptions->get($vendorBill->id, '') !== '') {
+                    $billDescription = $billDescriptions->get($vendorBill->id);
+                    $paymentDescription = $sourceTable === 'payments'
+                        ? $this->reportText($source, $fields) : '';
+                    $line->report_description = $paymentDescription !== '' && $paymentDescription !== $billDescription
+                        ? $billDescription.'; '.$paymentDescription : $billDescription;
                 }
                 if ($line->report_description === '' && $sourceTable === 'receipts' && $source) {
                     $documents = $receiptDocuments->get($source->id, collect());
