@@ -66,6 +66,12 @@
         text-align: right;
         font-variant-numeric: tabular-nums;
     }
+    .quickbooks-paper .workbook-table { min-width: 1300px; font-size: 11px; font-family: Arial, sans-serif; }
+    .quickbooks-paper .workbook-table th { background: #fff; border: 0; border-bottom: 1px solid #999; font-weight: 700; }
+    .quickbooks-paper .workbook-table td { border: 0; }
+    .quickbooks-paper .workbook-table tr.table-secondary td { background: #fff; }
+    .quickbooks-paper .workbook-table tr.table-secondary td:first-child { background: #ffff00; font-weight: 700; }
+    .quickbooks-paper .workbook-table tr.table-light td { border-top: 1px solid #aaa; background: #fff; }
     .sales-history-link { color: #1d4ed8; text-decoration: underline; }
     @media print {
         .sales-history-link { color: inherit; text-decoration: none; }
@@ -171,7 +177,8 @@
         </div>
     </div>
 
-    <div class="workbook-paper">
+    <div class="workbook-paper {{ $report === 'transaction-detail-by-account' ? 'quickbooks-paper' : '' }}">
+        @if($report !== 'transaction-detail-by-account')
         <div class="workbook-header">
             <div class="workbook-company">{{ $companyName }}</div>
             <div class="workbook-title">{{ $activeReport['title'] }}</div>
@@ -198,13 +205,14 @@
                 @endif
             </div>
         </div>
+        @endif
 
         <div class="table-responsive">
             <table class="table workbook-table mb-0">
                 <thead>
                 <tr>
                     @foreach($activeReport['columns'] as $column)
-                        <th>{{ $column }}</th>
+                        <th>{{ $report === 'transaction-detail-by-account' && $column === 'ACCOUNT' ? '' : $column }}</th>
                     @endforeach
                 </tr>
                 </thead>
@@ -213,14 +221,17 @@
                     <tr class="{{ !empty($row['_group']) ? 'table-secondary fw-bold' : (!empty($row['_subtotal']) ? 'table-light fw-bold' : '') }}">
                         @foreach($activeReport['columns'] as $column)
                             @php
-                                $value = $row[$column] ?? '';
+                                $value = $report === 'transaction-detail-by-account' && $column === 'ACCOUNT' && empty($row['_group']) && empty($row['_subtotal'])
+                                    ? '' : ($row[$column] ?? '');
                                 $isAmount = is_numeric($value) && $column !== 'BILL #' && ($report !== 'transaction-detail-by-account' || in_array($column, ['DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'], true)) && !($report === 'disbursement' && in_array($column, ['DATE', 'CV#', 'CHECK#', 'PAYEE', 'PARTICULARS'], true));
                             @endphp
                             <td class="{{ $isAmount ? 'amount' : '' }}">
                                 @if(!empty($row['_history_url']) && in_array($column, ['BILLING INVOICE', 'STATEMENT OF ACCOUNT NUMBER'], true) && (string) $value !== '')
                                     <a class="sales-history-link" href="{{ $row['_history_url'] }}" data-bs-toggle="modal" data-bs-target="#salesHistoryModal" data-history-url="{{ $row['_history_url'] }}">{{ $value }}</a>
+                                @elseif($report === 'transaction-detail-by-account' && $column === 'DATE' && $value)
+                                    {{ date('n/j/Y', strtotime($value)) }}
                                 @else
-                                    {{ $isAmount && ($row['STATUS'] ?? '') === 'Cancelled' ? number_format((float) $value, 2) : ($isAmount ? $money($value) : $value) }}
+                                    {{ $isAmount && $report === 'transaction-detail-by-account' ? number_format((float) $value, 2) : ($isAmount && ($row['STATUS'] ?? '') === 'Cancelled' ? number_format((float) $value, 2) : ($isAmount ? $money($value) : $value)) }}
                                 @endif
                             </td>
                         @endforeach

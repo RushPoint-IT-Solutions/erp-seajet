@@ -11775,6 +11775,7 @@ class ModuleController extends Controller
                 'period' => $subtitle.' - All amounts in PHP'.(in_array($slug, ['trial-balance', 'soa', 'general-journal', 'transaction-detail-by-account'], true) ? ' - '.($this->trialBalanceBank() ?: 'All Banks') : '').($slug === 'disbursement' && $bankLabel !== '' ? ' - '.$bankLabel : ''),
                 'columns' => $columns,
                 'rows' => $rows,
+                'layout' => $slug === 'transaction-detail-by-account' ? 'quickbooks' : null,
             ];
         }
 
@@ -12253,7 +12254,7 @@ class ModuleController extends Controller
                 'title' => 'TRANSACTION DETAIL BY ACCOUNT',
                 'subtitle' => 'Posted entries - running balances for the selected month (PHP)',
                 'icon' => 'bi-list-columns',
-                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'BILL #', 'NAME', 'MEMO', 'SPLIT', 'DEBIT', 'CREDIT', 'AMOUNT', 'BALANCE'],
+                'columns' => ['ACCOUNT', 'TYPE', 'DATE', 'NUM', 'BILL #', 'CV#', 'NAME', 'MEMO', 'CLASS', 'CLR', 'SPLIT', 'AMOUNT', 'BALANCE'],
             ],
             'general-ledger' => [
                 'label' => 'GENERAL LEDGER',
@@ -12919,12 +12920,15 @@ class ModuleController extends Controller
                 })->values();
                 $rows[] = [
                     'ACCOUNT' => $account,
-                    'TYPE' => $line->source_module ?: ($line->source_type ?: 'Journal'),
+                    'TYPE' => $line->report_type ?? ($line->source_module ?: ($line->source_type ?: 'Journal')),
                     'DATE' => $line->journal_date,
-                    'NUM' => $line->reference_no ?: $line->journal_no,
+                    'NUM' => $line->report_num ?? ($line->reference_no ?: $line->journal_no),
                     'BILL #' => $line->report_bill_no ?? '',
+                    'CV#' => $line->report_cv_no ?? '',
                     'NAME' => $line->report_payee ?: $line->payee,
                     'MEMO' => $line->report_description ?? ($line->description ?: $line->memo),
+                    'CLASS' => $line->class_code ?? '',
+                    'CLR' => '',
                     'SPLIT' => $otherAccounts->count() === 1 ? $otherAccounts->first() : ($otherAccounts->isEmpty() ? '' : '-SPLIT-'),
                     'DEBIT' => (float) $line->debit, 'CREDIT' => (float) $line->credit,
                     'AMOUNT' => $amount, 'BALANCE' => $balance,
@@ -13177,7 +13181,7 @@ class ModuleController extends Controller
             'journal_entries.source_type', 'journal_entries.source_id', 'journal_entries.source_module',
             'journal_entry_lines.customer_id', 'journal_entry_lines.supplier_id',
             'accounts.code as account_code', 'accounts.name as account_name',
-            'journal_entry_lines.description', 'journal_entry_lines.debit', 'journal_entry_lines.credit',
+            'journal_entry_lines.description', 'journal_entry_lines.class_code', 'journal_entry_lines.debit', 'journal_entry_lines.credit',
         ]);
         return app(BooksOfAccounts::class)->annotate($lines, $this->defaultCompanyId(), $this->trialBalanceBank(), $projectSettlements);
     }

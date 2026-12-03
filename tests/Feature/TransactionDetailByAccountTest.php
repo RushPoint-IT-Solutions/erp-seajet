@@ -44,6 +44,7 @@ class TransactionDetailByAccountTest extends TestCase
         $this->assertEquals(40, $rows->firstWhere('ACCOUNT', 'QA-UTIL - Utilities Expense')['DEBIT']);
         $this->assertSame('November rent', $rows->firstWhere('ACCOUNT', 'QA-RENT - Rent Expense')['MEMO']);
         $this->assertSame('November utilities', $rows->firstWhere('ACCOUNT', 'QA-UTIL - Utilities Expense')['MEMO']);
+        $this->assertSame('', $rows->firstWhere('ACCOUNT', 'QA-RENT - Rent Expense')['CV#']);
         $trial = $this->get(route('erp.reports.trial-balance', ['period' => '2026-11', 'bank' => 'BDO']))->assertOk()->original->getData()['rows'];
         $this->assertEquals(60, collect($trial)->firstWhere('__account_id', $rent)['JOURNAL BOOK']);
         $this->assertEquals(40, collect($trial)->firstWhere('__account_id', $utilities)['JOURNAL BOOK']);
@@ -120,10 +121,15 @@ class TransactionDetailByAccountTest extends TestCase
         $this->assertCount(4, $details);
         $this->assertEquals(0, $details->sum('AMOUNT'));
         $this->assertSame([$vendorName], $details->pluck('NAME')->unique()->values()->all());
-        $this->assertSame($bill->document_no, $details->firstWhere('NUM', 'QA-BILL')['BILL #']);
-        $this->assertSame($bill->document_no, $details->firstWhere('NUM', 'QA-PAYMENT')['BILL #']);
-        $this->assertSame($billMemo, $details->firstWhere('NUM', 'QA-BILL')['MEMO']);
-        $this->assertSame($billMemo.'; Freight payment description', $details->firstWhere('NUM', 'QA-PAYMENT')['MEMO']);
+        $billRow = $details->firstWhere('TYPE', 'Bill');
+        $paymentRow = $details->first(function ($row) { return strpos($row['TYPE'], 'Bill Pmt') === 0; });
+        $this->assertSame($bill->document_no, $billRow['NUM']);
+        $this->assertSame($bill->document_no, $billRow['BILL #']);
+        $this->assertSame($bill->document_no, $paymentRow['BILL #']);
+        $this->assertSame($payment->voucher_no, $billRow['CV#']);
+        $this->assertSame($payment->voucher_no, $paymentRow['CV#']);
+        $this->assertSame($billMemo, $billRow['MEMO']);
+        $this->assertSame($billMemo.'; Freight payment description', $paymentRow['MEMO']);
         $this->assertEquals(100, $details->firstWhere('ACCOUNT', 'QA-EXP - Freight Expense')['DEBIT']);
 
         DB::table('payments')->where('id', $payment->id)->update(['bill_no' => null]);
@@ -132,9 +138,12 @@ class TransactionDetailByAccountTest extends TestCase
             'payment_id' => $payment->id, 'purchase_document_id' => $bill->id, 'amount_applied' => 100,
         ]);
         $response = $this->get(route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
-        $paymentRow = collect($response->original->getData()['rows'])->firstWhere('NUM', 'QA-PAYMENT');
+        $paymentRow = collect($response->original->getData()['rows'])->first(function ($row) { return strpos($row['TYPE'] ?? '', 'Bill Pmt') === 0; });
+        $billRow = collect($response->original->getData()['rows'])->firstWhere('TYPE', 'Bill');
         $this->assertSame($vendorName, $paymentRow['NAME']);
         $this->assertSame($bill->document_no, $paymentRow['BILL #']);
+        $this->assertSame($payment->voucher_no, $paymentRow['CV#']);
+        $this->assertSame($payment->voucher_no, $billRow['CV#']);
         $this->assertSame($billMemo.'; Freight payment description', $paymentRow['MEMO']);
         $disbursement = $this->get(route('erp.reports.workbook', ['report' => 'disbursement', 'period' => '2026-11']))->assertOk()->original->getData();
         $this->assertSame($bill->document_no, collect($disbursement['rows'])->firstWhere('CV#', $payment->voucher_no)['BILL #']);
@@ -143,7 +152,7 @@ class TransactionDetailByAccountTest extends TestCase
             'voucher_description' => ' ', 'payee_snapshot' => 'Freight Payee Snapshot',
         ]);
         $response = $this->get(route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
-        $paymentRow = collect($response->original->getData()['rows'])->firstWhere('NUM', 'QA-PAYMENT');
+        $paymentRow = collect($response->original->getData()['rows'])->first(function ($row) { return strpos($row['TYPE'] ?? '', 'Bill Pmt') === 0; });
         $this->assertSame('Freight Payee Snapshot', $paymentRow['NAME']);
         $this->assertSame($billMemo, $paymentRow['MEMO']);
         $export = $this->get(route('erp.reports.workbook-excel', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
@@ -152,6 +161,11 @@ class TransactionDetailByAccountTest extends TestCase
         try {
             $zip->open($path);
             $xml = $zip->getFromName('xl/worksheets/sheet1.xml');
+            $this->assertNotFalse(simplexml_load_string($xml));
+            $this->assertNotFalse(simplexml_load_string($zip->getFromName('xl/styles.xml')));
+            $this->assertContains('<pane xSplit="2" ySplit="1"', $xml);
+            $this->assertContains('<c r="F1" s="8" t="inlineStr"><is><t xml:space="preserve">BILL #</t>', $xml);
+            $this->assertContains('<c r="G1" s="8" t="inlineStr"><is><t xml:space="preserve">CV#</t>', $xml);
             $this->assertContains($billMemo, $xml);
             $this->assertContains($bill->document_no, $xml);
             $this->assertNotContains('Automatic settlement text', $xml);
