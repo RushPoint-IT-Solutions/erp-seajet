@@ -8,6 +8,70 @@ use Tests\TestCase;
 
 class TransactionDetailByAccountTest extends TestCase
 {
+    public function test_existing_bill_other_expenses_are_broken_out_by_account_and_line_description()
+    {
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        Artisan::call('migrate:fresh', ['--seed' => true]);
+        $this->actingAsAdmin();
+        DB::table('journal_entry_lines')->delete();
+        DB::table('journal_entries')->delete();
+        $bill = DB::table('purchase_documents')->first();
+        DB::table('purchase_documents')->where('id', $bill->id)->update([
+            'document_date' => '2026-11-05', 'status' => 'posted', 'memo' => 'Bill summary',
+        ]);
+        $category = DB::table('accounts')->value('account_category_id');
+        $rent = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category, 'code' => 'QA-RENT', 'name' => 'Rent Expense', 'type' => 'Expenses']);
+        $utilities = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category, 'code' => 'QA-UTIL', 'name' => 'Utilities Expense', 'type' => 'Expenses']);
+        $payable = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category, 'code' => 'QA-AP-BDO', 'name' => 'A/P Trade BDO', 'type' => 'Liabilities']);
+        DB::table('vendor_bill_lines')->where('purchase_document_id', $bill->id)->delete();
+        DB::table('vendor_bill_lines')->insert([
+            ['purchase_document_id' => $bill->id, 'account_id' => $rent, 'amount' => 60, 'memo' => 'November rent'],
+            ['purchase_document_id' => $bill->id, 'account_id' => $utilities, 'amount' => 40, 'memo' => 'November utilities'],
+        ]);
+        $journal = DB::table('journal_entries')->insertGetId([
+            'company_id' => $bill->company_id, 'journal_no' => 'QA-MULTI-BILL', 'journal_date' => '2026-11-05',
+            'source_module' => 'AP', 'source_type' => 'purchase_document', 'source_id' => $bill->id, 'status' => 'posted',
+        ]);
+        DB::table('journal_entry_lines')->insert([
+            ['journal_entry_id' => $journal, 'account_id' => $rent, 'description' => 'Shipment/vendor cost - '.$bill->document_no, 'debit' => 100, 'credit' => 0],
+            ['journal_entry_id' => $journal, 'account_id' => $payable, 'description' => 'Accounts payable - '.$bill->document_no, 'debit' => 0, 'credit' => 100],
+        ]);
+
+        $response = $this->get(route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
+        $rows = collect($response->original->getData()['rows'])->filter(function ($row) { return isset($row['NUM']); });
+        $this->assertEquals(60, $rows->firstWhere('ACCOUNT', 'QA-RENT - Rent Expense')['DEBIT']);
+        $this->assertEquals(40, $rows->firstWhere('ACCOUNT', 'QA-UTIL - Utilities Expense')['DEBIT']);
+        $this->assertSame('November rent', $rows->firstWhere('ACCOUNT', 'QA-RENT - Rent Expense')['MEMO']);
+        $this->assertSame('November utilities', $rows->firstWhere('ACCOUNT', 'QA-UTIL - Utilities Expense')['MEMO']);
+        $trial = $this->get(route('erp.reports.trial-balance', ['period' => '2026-11', 'bank' => 'BDO']))->assertOk()->original->getData()['rows'];
+        $this->assertEquals(60, collect($trial)->firstWhere('__account_id', $rent)['JOURNAL BOOK']);
+        $this->assertEquals(40, collect($trial)->firstWhere('__account_id', $utilities)['JOURNAL BOOK']);
+        $ledger = $this->get(route('erp.reports.workbook', ['report' => 'general-ledger', 'period' => '2026-11']))->assertOk()->original->getData()['rows'];
+        $this->assertTrue(collect($ledger)->contains(function ($row) { return strpos($row['SOURCE'], 'Rent Expense November rent') !== false && $row['DEBIT'] == 60; }));
+        $this->assertTrue(collect($ledger)->contains(function ($row) { return strpos($row['SOURCE'], 'Utilities Expense November utilities') !== false && $row['DEBIT'] == 40; }));
+
+        $payment = DB::table('payments')->first();
+        DB::table('payments')->where('id', $payment->id)->update([
+            'bill_no' => $bill->document_no, 'payment_date' => '2026-11-20', 'amount' => 100,
+            'status' => 'released', 'approval_status' => 'Released',
+        ]);
+        $cash = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category, 'code' => 'QA-CASH-BDO', 'name' => 'Cash in Bank BDO', 'type' => 'Assets']);
+        $paymentJournal = DB::table('journal_entries')->insertGetId([
+            'company_id' => $bill->company_id, 'journal_no' => 'QA-MULTI-PAY', 'journal_date' => '2026-11-20',
+            'source_module' => 'AP', 'source_type' => 'payment', 'source_id' => $payment->id, 'status' => 'posted',
+        ]);
+        DB::table('journal_entry_lines')->insert([
+            ['journal_entry_id' => $paymentJournal, 'account_id' => $payable, 'description' => 'Settlement of '.$bill->document_no, 'debit' => 100, 'credit' => 0],
+            ['journal_entry_id' => $paymentJournal, 'account_id' => $cash, 'description' => 'Supplier payment', 'debit' => 0, 'credit' => 100],
+        ]);
+        $disbursement = $this->get(route('erp.reports.workbook', ['report' => 'disbursement', 'period' => '2026-11']))->assertOk()->original->getData();
+        $paymentRow = collect($disbursement['rows'])->firstWhere('CV#', $payment->voucher_no);
+        $this->assertEquals(60, $paymentRow['EXPENSE: QA-RENT - Rent Expense']);
+        $this->assertEquals(40, $paymentRow['EXPENSE: QA-UTIL - Utilities Expense']);
+        $this->assertContains('EXPENSE: QA-RENT - Rent Expense', $disbursement['activeReport']['columns']);
+    }
+
     public function test_bill_expenses_and_source_names_and_descriptions_survive_bank_filter()
     {
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
@@ -56,6 +120,16 @@ class TransactionDetailByAccountTest extends TestCase
         $this->assertSame($billMemo, $details->firstWhere('NUM', 'QA-BILL')['MEMO']);
         $this->assertSame($billMemo.'; Freight payment description', $details->firstWhere('NUM', 'QA-PAYMENT')['MEMO']);
         $this->assertEquals(100, $details->firstWhere('ACCOUNT', 'QA-EXP - Freight Expense')['DEBIT']);
+
+        DB::table('payments')->where('id', $payment->id)->update(['bill_no' => null]);
+        DB::table('payment_applications')->where('payment_id', $payment->id)->delete();
+        DB::table('payment_applications')->insert([
+            'payment_id' => $payment->id, 'purchase_document_id' => $bill->id, 'amount_applied' => 100,
+        ]);
+        $response = $this->get(route('erp.reports.workbook', ['report' => 'transaction-detail-by-account', 'period' => '2026-11', 'bank' => 'BDO']))->assertOk();
+        $paymentRow = collect($response->original->getData()['rows'])->firstWhere('NUM', 'QA-PAYMENT');
+        $this->assertSame($vendorName, $paymentRow['NAME']);
+        $this->assertSame($billMemo.'; Freight payment description', $paymentRow['MEMO']);
 
         DB::table('payments')->where('id', $payment->id)->update([
             'voucher_description' => ' ', 'payee_snapshot' => 'Freight Payee Snapshot',

@@ -75,7 +75,7 @@ class SalesJournalHistoryTest extends TestCase
         $this->assertTrue($zip->open($pack->getFile()->getPathname()) === true);
         $workbookXml = $zip->getFromName('xl/workbook.xml');
         $this->assertNotFalse(simplexml_load_string($workbookXml));
-        $this->assertSame(12, substr_count($workbookXml, '<sheet name='));
+        $this->assertSame(13, substr_count($workbookXml, '<sheet name='));
         $this->assertNotFalse($zip->getFromName('xl/worksheets/sheet11.xml'));
         $zip->close();
     }

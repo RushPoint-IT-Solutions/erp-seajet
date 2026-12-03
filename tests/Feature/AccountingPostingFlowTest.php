@@ -267,6 +267,32 @@ class AccountingPostingFlowTest extends TestCase
         $this->assertSame('posted', DB::table('purchase_documents')->where('id', $bill->id)->value('posting_status'));
     }
 
+    public function test_vendor_bill_posts_each_other_expense_to_its_own_account()
+    {
+        $bill = DB::table('purchase_documents')->first();
+        DB::table('purchase_documents')->where('id', $bill->id)->update([
+            'gross_amount' => 100, 'subtotal' => 100, 'tax_total' => 0,
+            'withholding_tax_amount' => 0, 'grand_total' => 100,
+            'currency' => 'PHP', 'exchange_rate' => 1,
+        ]);
+        $category = DB::table('accounts')->value('account_category_id');
+        $rent = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category, 'code' => 'QA-RENT', 'name' => 'Rent Expense', 'type' => 'Expenses']);
+        $utilities = DB::table('accounts')->insertGetId(['company_id' => $bill->company_id, 'account_category_id' => $category, 'code' => 'QA-UTIL', 'name' => 'Utilities Expense', 'type' => 'Expenses']);
+        DB::table('vendor_bill_lines')->where('purchase_document_id', $bill->id)->delete();
+        DB::table('vendor_bill_lines')->insert([
+            ['purchase_document_id' => $bill->id, 'account_id' => $rent, 'amount' => 60, 'memo' => 'Office rent'],
+            ['purchase_document_id' => $bill->id, 'account_id' => $utilities, 'amount' => 40, 'memo' => 'Electricity'],
+        ]);
+
+        $journal = app(PostingService::class)->postPurchaseDocument($bill->id);
+        $lines = DB::table('journal_entry_lines')->where('journal_entry_id', $journal->id)->get();
+        $this->assertEquals(60, $lines->firstWhere('account_id', $rent)->debit);
+        $this->assertEquals(40, $lines->firstWhere('account_id', $utilities)->debit);
+        $this->assertSame('Office rent', $lines->firstWhere('account_id', $rent)->description);
+        $this->assertSame('Electricity', $lines->firstWhere('account_id', $utilities)->description);
+        $this->assertEquals($lines->sum('debit'), $lines->sum('credit'));
+    }
+
     public function test_customer_collection_posts_cash_cwt_and_reverses_the_bank_movement()
     {
         $invoice = DB::table('sales_documents')->where('document_no', 'BI-2026-REIMB')->first();

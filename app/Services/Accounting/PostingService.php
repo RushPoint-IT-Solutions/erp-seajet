@@ -203,19 +203,7 @@ class PostingService
             $withholding = max(0, (float) $document->withholding_tax_amount);
             $payable = max(0, (float) $document->grand_total);
             $expense = max(0, $gross - $inputVat);
-            $lines = [
-                $this->line(
-                    $this->purchaseExpenseAccount($document),
-                    'Shipment/vendor cost - '.$document->document_no,
-                    $expense,
-                    0,
-                    $currency,
-                    $rate,
-                    null,
-                    $document->supplier_id,
-                    $document->shipment_job_id
-                ),
-            ];
+            $lines = $this->purchaseExpenseLines($document, $expense, $currency, $rate);
 
             if ($inputVat > 0) {
                 $lines[] = $this->line(
@@ -875,6 +863,39 @@ class PostingService
         }
 
         return $this->controlAccount($document->company_id, 'cost_of_services');
+    }
+
+    private function purchaseExpenseLines($document, $expense, $currency, $rate)
+    {
+        $billLines = collect();
+        foreach (['vendor_bill_lines', 'purchase_document_lines'] as $source) {
+            if (!Schema::hasTable($source) || !Schema::hasColumn($source, 'account_id')) { continue; }
+            $billLines = DB::table($source)->where('purchase_document_id', $document->id)
+                ->where('amount', '>', 0)->orderBy('id')->get();
+            if ($billLines->isNotEmpty()) { break; }
+        }
+        $total = $billLines->sum('amount');
+        $fallbackAccount = $this->purchaseExpenseAccount($document);
+        $remaining = round($expense, 4);
+        $lines = [];
+        foreach ($billLines as $index => $billLine) {
+            $accountId = (int) ($billLine->account_id ?: $fallbackAccount);
+            $valid = DB::table('accounts')->where('id', $accountId)
+                ->where('company_id', $document->company_id)->exists();
+            $amount = $index === $billLines->count() - 1
+                ? $remaining : round($expense * (float) $billLine->amount / $total, 4);
+            $remaining -= $amount;
+            if ($amount <= 0) { continue; }
+            $description = trim((string) ($billLine->memo ?: ($billLine->description ?? '')));
+            $lines[] = $this->line($valid ? $accountId : $fallbackAccount,
+                $description ?: 'Shipment/vendor cost - '.$document->document_no,
+                $amount, 0, $currency, $rate, null, $document->supplier_id, $document->shipment_job_id);
+        }
+        if (!$lines) {
+            $lines[] = $this->line($fallbackAccount, 'Shipment/vendor cost - '.$document->document_no,
+                $expense, 0, $currency, $rate, null, $document->supplier_id, $document->shipment_job_id);
+        }
+        return $lines;
     }
 
     private function purchasePayableAccount($document)

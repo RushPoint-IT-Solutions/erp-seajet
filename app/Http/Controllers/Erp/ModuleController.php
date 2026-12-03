@@ -12941,37 +12941,11 @@ class ModuleController extends Controller
 
     private function generalLedgerWorkbookRows($period)
     {
-        if (!Schema::hasTable('journal_entry_lines') || !Schema::hasTable('journal_entries')) {
-            return [];
-        }
-
-        $query = DB::table('journal_entry_lines')
-            ->join('journal_entries', 'journal_entries.id', '=', 'journal_entry_lines.journal_entry_id')
-            ->leftJoin('accounts', 'accounts.id', '=', 'journal_entry_lines.account_id')
-            ->where('journal_entries.company_id', $this->defaultCompanyId())
-            ->when($period, function ($query) use ($period) {
-                $this->applyMonthFilter($query, 'journal_entries.journal_date', $period);
-            });
-
-        $this->excludeVoidedSalesDocumentJournals($query);
-
-        return $query
-            ->orderBy('journal_entries.journal_date')
-            ->orderBy('journal_entry_lines.id')
-            ->limit(500)
-            ->get([
-                'journal_entries.journal_date',
-                'journal_entries.journal_no',
-                'journal_entries.source_module',
-                'accounts.name as account_name',
-                'journal_entry_lines.description',
-                'journal_entry_lines.debit',
-                'journal_entry_lines.credit',
-            ])
+        return $this->postedWorkbookLines($period, false)
             ->map(function ($line) {
                 return [
                     'MONTH' => $line->journal_date ? date('F', strtotime($line->journal_date)) : '',
-                    'SOURCE' => trim(($line->source_module ?: 'GL').' '.$line->journal_no.' '.($line->account_name ?: '').' '.($line->description ?: '')),
+                    'SOURCE' => trim(($line->source_module ?: 'GL').' '.$line->journal_no.' '.($line->account_name ?: '').' '.($line->report_description ?: ($line->description ?: $line->memo))),
                     'DEBIT' => (float) $line->debit,
                     'CREDIT' => (float) $line->credit,
                 ];

@@ -79,7 +79,8 @@ class WorkbookSettlementPresentationTest extends TestCase
         $this->assertEquals(59.11, array_sum(array_column($general, 'A/P TRADE - PHP')) * -1, '', .00001);
         $row = collect($this->rows('disbursement', '2026-10'))->firstWhere('CV#', 'CV-PARTIAL');
         $this->assertEquals(0, $row['ACCOUNTS PAYABLE- TRADE']);
-        $this->assertEquals(40, $row['OTHER EXPENSE'] + $row['INPUT VAT'] - $row['WITHHOLDING TAX PAYABLE'], '', .00001);
+        $expense = array_sum(array_filter($row, function ($key) { return strpos($key, 'EXPENSE: ') === 0; }, ARRAY_FILTER_USE_KEY));
+        $this->assertEquals(40, $expense + $row['INPUT VAT'] - $row['WITHHOLDING TAX PAYABLE'], '', .00001);
         $trial = $this->get(route('erp.reports.trial-balance', ['period' => '2026-10']))->assertOk()->original->getData();
         $ap = collect($trial['rows'])->firstWhere('__account_id', $case['ap']);
         $this->assertEquals(-59.11, $ap['JOURNAL BOOK'], '', .00001);
@@ -95,7 +96,8 @@ class WorkbookSettlementPresentationTest extends TestCase
         $this->scenario('PAID-TAXED', '2026-10-01', '2026-10-20', 99.11, true);
         $this->assertCount(0, $this->rows('general-journal', '2026-10'));
         $row = collect($this->rows('disbursement', '2026-10'))->firstWhere('CV#', 'CV-PAID-TAXED');
-        $this->assertEquals(89.29, $row['OTHER EXPENSE']);
+        $expense = array_sum(array_filter($row, function ($key) { return strpos($key, 'EXPENSE: ') === 0; }, ARRAY_FILTER_USE_KEY));
+        $this->assertEquals(89.29, $expense);
         $this->assertEquals(10.71, $row['INPUT VAT']);
         $this->assertEquals(.89, $row['WITHHOLDING TAX PAYABLE']);
         $this->assertEquals(99.11, $row['CASH IN BANK- PESO']);
