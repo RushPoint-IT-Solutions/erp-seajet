@@ -10,6 +10,77 @@ use Tests\TestCase;
 
 class TrialBalanceLayoutTest extends TestCase
 {
+    public function test_beginning_balance_accumulates_all_prior_months_and_matches_previous_month_closing()
+    {
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        Artisan::call('migrate:fresh', ['--seed' => true]);
+        $this->actingAsAdmin();
+
+        $template = (array) DB::table('accounts')->where('company_id', 1)->first();
+        unset($template['id']);
+        $ids = [];
+        foreach ([1000, -1000] as $index => $opening) {
+            $ids[] = DB::table('accounts')->insertGetId(array_merge($template, [
+                'code' => 'TB-CARRY-'.$index, 'name' => 'Carry forward '.$index,
+                'type' => 'Assets', 'opening_balance' => $opening,
+                'account_category_id' => DB::table('account_categories')->where('normal_balance', 'debit')->value('id'),
+            ]));
+        }
+        foreach ([
+            ['2025-12-31', 200], ['2026-09-30', -50], ['2026-10-31', 100],
+            ['2026-11-01', -25], ['2026-11-30', 10], ['2026-12-01', 999],
+        ] as $index => $fixture) {
+            $journalId = DB::table('journal_entries')->insertGetId([
+                'company_id' => 1, 'journal_no' => 'TB-CARRY-'.$index,
+                'journal_date' => $fixture[0], 'source_module' => 'GL', 'status' => 'posted',
+            ]);
+            foreach ($ids as $side => $accountId) {
+                $amount = $side === 0 ? $fixture[1] : -$fixture[1];
+                DB::table('journal_entry_lines')->insert([
+                    'journal_entry_id' => $journalId, 'account_id' => $accountId,
+                    'debit' => max(0, $amount), 'credit' => max(0, -$amount),
+                ]);
+            }
+        }
+        foreach (['erp.reports.trial-balance', 'erp.reports.workbook'] as $route) {
+            $previous = null;
+            foreach (['2026-10' => [1150, 1250], '2026-11' => [1250, 1235], '2026-12' => [1235, 2234]] as $period => $expected) {
+                $response = $this->get(route($route, ['report' => 'trial-balance', 'period' => $period]))->assertOk();
+                $rows = collect($response->original->getData()['rows'])->whereIn('__account_id', $ids)->keyBy('__account_id');
+                foreach ($ids as $side => $accountId) {
+                    $sign = $side === 0 ? 1 : -1;
+                    $this->assertEquals($sign * $expected[0], $rows[$accountId]['BEGINNING BALANCE']);
+                    $this->assertEquals($sign * $expected[1], $rows[$accountId]['ENDING TRIAL BALANCE']);
+                    if ($previous !== null) {
+                        $this->assertEquals($previous[$accountId]['ENDING TRIAL BALANCE'], $rows[$accountId]['BEGINNING BALANCE']);
+                    }
+                }
+                $previous = $rows;
+            }
+        }
+        $export = $this->get(route('erp.reports.workbook-excel', ['report' => 'trial-balance', 'period' => '2026-11']))->assertOk();
+        $path = $export->baseResponse->getFile()->getPathname();
+        $zip = new \ZipArchive();
+        try {
+            $zip->open($path);
+            $sheet = simplexml_load_string($zip->getFromName('xl/worksheets/sheet1.xml'));
+            $found = 0;
+            foreach ($sheet->sheetData->row as $row) {
+                foreach ([0, 1] as $side) {
+                    if ((string) $row->c[0]->is->t === 'TB-CARRY-'.$side.' - Carry forward '.$side) {
+                        $this->assertEquals($side === 0 ? 1250 : -1250, (float) $row->c[1]->v);
+                        $found++;
+                    }
+                }
+            }
+            $this->assertSame(2, $found);
+        } finally {
+            $zip->close();
+            @unlink($path);
+        }
+    }
+
     public function test_reference_layout_shows_opening_and_net_ending_balances_in_both_views_and_export()
     {
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
