@@ -176,7 +176,7 @@
                             @foreach($columns as $column)
                                 @php($value = $row[$column] ?? '')
                                 <td class="{{ is_numeric($value) ? 'amount' : '' }}">
-                                    @if(is_numeric($value) && abs((float) $value) >= .005)
+                                    @if(is_numeric($value) && abs((float) $value) >= .005 && $column !== 'TOTAL')
                                         <button type="button" class="trial-amount-button no-print" data-trial-drilldown data-account-id="{{ $row['__account_id'] }}" data-account="{{ $row['ACCOUNT TITLES'] }}" data-column="{{ in_array($column, ['DEBIT', 'CREDIT'], true) ? 'ENDING TRIAL BALANCE' : $column }}">{{ $money($value) }}</button>
                                         <span class="d-none d-print-inline">{{ $money($value) }}</span>
                                     @else

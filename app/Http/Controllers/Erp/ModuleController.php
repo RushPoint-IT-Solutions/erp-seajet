@@ -6874,8 +6874,19 @@ class ModuleController extends Controller
                 }
             });
         }
-        $entries = $query->orderBy('journal_date', 'desc')->orderBy('id', 'desc')->paginate(10);
-        $entries->appends(['search' => $search]);
+        $sort = request('sort', 'journal_date');
+        $sortable = ['journal_no', 'journal_date', 'payee', 'reference_no', 'shipment_job_id', 'memo', 'source', 'status', 'amount'];
+        $sort = in_array($sort, $sortable, true) ? $sort : 'journal_date';
+        $direction = request('direction') === 'asc' ? 'asc' : 'desc';
+        if ($sort === 'amount') {
+            $query->orderByRaw('(SELECT COALESCE(SUM(debit), 0) FROM journal_entry_lines WHERE journal_entry_id = journal_entries.id) '.$direction);
+        } elseif ($sort === 'source') {
+            $query->orderByRaw("CASE WHEN source_module = 'GL' AND (source_type IS NULL OR source_type = '') AND (source_id IS NULL OR source_id = 0) THEN 'Manually Encoded' WHEN LOWER(source_type) LIKE '%opening_balance%' THEN 'Imported / Opening Balance' ELSE COALESCE(NULLIF(source_type, ''), NULLIF(source_module, ''), 'Unknown') END ".$direction);
+        } else {
+            $query->orderBy($sort, $direction);
+        }
+        $entries = $query->orderBy('id', 'desc')->paginate(10);
+        $entries->appends(['search' => $search, 'sort' => $sort, 'direction' => $direction]);
         $totals = DB::table('journal_entry_lines')->whereIn('journal_entry_id', $entries->pluck('id')->all())
             ->selectRaw('journal_entry_id, SUM(debit) as amount')->groupBy('journal_entry_id')->pluck('amount', 'journal_entry_id');
         $reversed = DB::table('journal_entries')->whereIn('reversed_entry_id', $entries->pluck('id')->all())->pluck('reversed_entry_id')->all();
@@ -12285,7 +12296,7 @@ class ModuleController extends Controller
                 'title' => 'TRIAL BALANCE',
                 'subtitle' => 'Account balances as of the selected month',
                 'icon' => 'bi-columns-gap',
-                'columns' => ['ACCOUNT TITLES', 'BEGINNING BALANCE', 'DEBIT', 'CREDIT'],
+                'columns' => ['ACCOUNT TITLES', 'BEGINNING BALANCE', 'DEBIT', 'CREDIT', 'TOTAL'],
             ],
             'transaction-detail-by-account' => [
                 'label' => 'TRANSACTION DETAIL BY ACCOUNT',
@@ -12488,6 +12499,7 @@ class ModuleController extends Controller
                 'ENDING TRIAL BALANCE' => $ending,
                 'DEBIT' => max(0, $ending),
                 'CREDIT' => max(0, -$ending),
+                'TOTAL' => $opening + max(0, $ending) - max(0, -$ending),
             ];
         })->all();
     }

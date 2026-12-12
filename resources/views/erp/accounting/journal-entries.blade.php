@@ -12,6 +12,9 @@
         $oldDebits = old('line_debit', $editing ? $editingLines->pluck('debit')->all() : ['', '']);
         $oldCredits = old('line_credit', $editing ? $editingLines->pluck('credit')->all() : ['', '']);
         $journalRowCount = max(2, count($oldAccounts));
+        $journalSort = request('sort', 'journal_date');
+        $journalSort = in_array($journalSort, ['journal_no', 'journal_date', 'payee', 'reference_no', 'shipment_job_id', 'memo', 'source', 'status', 'amount'], true) ? $journalSort : 'journal_date';
+        $journalDirection = request('direction') === 'asc' ? 'asc' : 'desc';
     @endphp
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
         <div>
@@ -158,6 +161,8 @@
         <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
             <h2 class="h6 fw-bold">Journal Entries <small class="text-muted">Recently Posted Journal Entries</small></h2>
             <form method="get" action="{{ route('erp.accounting.journals') }}" class="d-flex gap-2">
+                <input type="hidden" name="sort" value="{{ $journalSort }}">
+                <input type="hidden" name="direction" value="{{ $journalDirection }}">
                 <input name="search" class="form-control form-control-sm" placeholder="Search journal entries" aria-label="Search journal entries" value="{{ request('search') }}">
                 <button class="btn btn-sm btn-outline-primary">Search</button>
                 <a class="btn btn-sm btn-outline-secondary" href="{{ route('erp.accounting.journals') }}">Reset</a>
@@ -167,15 +172,14 @@
             <table class="table table-hover align-middle">
                 <thead>
                 <tr>
-                    <th>Journal No</th>
-                    <th>Date</th>
-                    <th>Payee</th>
-                    <th>Reference No</th>
-                    <th>Shipment Job ID</th>
-                    <th>Memo</th>
-                    <th>Source</th>
-                    <th>Status</th>
-                    <th class="text-end">Amount</th>
+                    @foreach(['journal_no' => 'Journal No', 'journal_date' => 'Date', 'payee' => 'Payee', 'reference_no' => 'Reference No', 'shipment_job_id' => 'Shipment Job ID', 'memo' => 'Memo', 'source' => 'Source', 'status' => 'Status', 'amount' => 'Amount'] as $column => $label)
+                        <th class="{{ $column === 'amount' ? 'text-end' : '' }}" aria-sort="{{ $journalSort === $column ? ($journalDirection === 'asc' ? 'ascending' : 'descending') : 'none' }}">
+                            <a class="journal-sort text-decoration-none text-reset d-inline-flex align-items-center gap-2" href="{{ route('erp.accounting.journals', ['search' => request('search'), 'sort' => $column, 'direction' => $journalSort === $column && $journalDirection === 'asc' ? 'desc' : 'asc']) }}" aria-label="Sort {{ $label }} {{ $journalSort === $column && $journalDirection === 'asc' ? 'descending' : 'ascending' }}">
+                                {{ $label }}
+                                <span class="journal-sort-arrows" aria-hidden="true"><span class="{{ $journalSort === $column && $journalDirection === 'asc' ? 'active' : '' }}">▲</span><span class="{{ $journalSort === $column && $journalDirection === 'desc' ? 'active' : '' }}">▼</span></span>
+                            </a>
+                        </th>
+                    @endforeach
                     <th class="text-end">Action</th>
                 </tr>
                 </thead>
@@ -209,6 +213,14 @@
         </div>
     </div>
 @endsection
+
+@push('styles')
+<style>
+    .journal-sort-arrows { display: inline-flex; flex-direction: column; font-size: 9px; line-height: 1; color: #dee2e6; }
+    .journal-sort-arrows .active { color: #0d6efd; }
+    .journal-sort:hover .journal-sort-arrows { color: #6c757d; }
+</style>
+@endpush
 
 @push('scripts')
 <script>

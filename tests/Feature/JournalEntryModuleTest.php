@@ -23,6 +23,33 @@ class JournalEntryModuleTest extends TestCase
         $this->withoutExceptionHandling();
     }
 
+    public function test_journal_entries_sort_all_results_and_keep_search_in_pagination()
+    {
+        $template = (array) DB::table('journal_entries')->first();
+        unset($template['id']);
+        for ($i = 1; $i <= 12; $i++) {
+            $template['journal_no'] = 'SORT-TEST-'.sprintf('%02d', $i);
+            DB::table('journal_entries')->insert($template);
+        }
+
+        $url = route('erp.accounting.journals');
+        $ascending = $this->get($url.'?search=SORT-TEST&sort=journal_no&direction=asc');
+        $ascending->assertStatus(200)->assertSee('aria-sort="ascending"', false);
+        $entries = $ascending->original->getData()['recentEntries'];
+        $this->assertSame('SORT-TEST-01', $entries->first()->journal_no);
+        $this->assertSame('SORT-TEST-10', $entries->last()->journal_no);
+        $this->assertContains('sort=journal_no', $entries->nextPageUrl());
+        $this->assertContains('search=SORT-TEST', $entries->nextPageUrl());
+        $this->assertContains('direction=asc', $entries->nextPageUrl());
+
+        $descending = $this->get($url.'?search=SORT-TEST&sort=journal_no&direction=desc');
+        $descending->assertStatus(200);
+        $this->assertSame('SORT-TEST-12', $descending->original->getData()['recentEntries']->first()->journal_no);
+        foreach (['amount', 'source', 'invalid-column'] as $sort) {
+            $this->get($url.'?sort='.$sort.'&direction=invalid')->assertStatus(200);
+        }
+    }
+
     public function test_journal_entry_module_is_visible_and_posts_balanced_entries()
     {
         $page = $this->get(route('erp.accounting.journals'));

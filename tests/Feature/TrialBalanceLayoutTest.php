@@ -112,7 +112,7 @@ class TrialBalanceLayoutTest extends TestCase
                 ]);
             }
         }
-        $columns = ['ACCOUNT TITLES', 'BEGINNING BALANCE', 'DEBIT', 'CREDIT'];
+        $columns = ['ACCOUNT TITLES', 'BEGINNING BALANCE', 'DEBIT', 'CREDIT', 'TOTAL'];
         foreach (['erp.reports.trial-balance', 'erp.reports.workbook'] as $route) {
             $response = $this->get(route($route, ['report' => 'trial-balance', 'period' => '2026-11']))
                 ->assertOk()->assertSee('AS OF NOVEMBER 30, 2026')->assertDontSee('<th>SALES BOOK</th>', false);
@@ -121,12 +121,15 @@ class TrialBalanceLayoutTest extends TestCase
             foreach ([[100, 125, 0], [-100, 0, 125], [50, 0, 50], [-50, 0, 0]] as $index => $expected) {
                 $row = collect($data['rows'])->firstWhere('__account_id', $ids[$index]);
                 $this->assertEquals($expected, [$row['BEGINNING BALANCE'], $row['DEBIT'], $row['CREDIT']]);
+                $this->assertEquals($expected[0] + $expected[1] - $expected[2], $row['TOTAL']);
             }
             $totals = $route === 'erp.reports.trial-balance' ? $data['totals'] : end($data['rows']);
             $this->assertSame('TOTAL', $totals['ACCOUNT TITLES']);
             $details = collect($data['rows'])->filter(function ($row) { return isset($row['__account_id']); });
             $this->assertEquals($details->sum('DEBIT'), $totals['DEBIT']);
             $this->assertEquals($details->sum('CREDIT'), $totals['CREDIT']);
+            $this->assertEquals($details->sum('TOTAL'), $totals['TOTAL']);
+            $this->assertEquals($totals['BEGINNING BALANCE'] + $totals['DEBIT'] - $totals['CREDIT'], $totals['TOTAL']);
         }
         $response = $this->get(route('erp.reports.workbook-excel', ['report' => 'trial-balance', 'period' => '2026-11']))->assertOk();
         $path = $response->baseResponse->getFile()->getPathname();
