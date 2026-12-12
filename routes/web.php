@@ -118,6 +118,8 @@ Route::middleware(['auth', 'permission.access'])->group(function () {
     Route::post('/erp/accounting/opening-balances/ar/{row}/payments/{receipt}/void', 'Erp\ModuleController@voidImportedArPayment')->name('erp.accounting.opening-balances.ar.payment.void');
     Route::post('/erp/accounting/opening-balances/import/preview', 'Erp\ModuleController@openingBalanceImportPreview')->name('erp.accounting.opening-balances.preview');
     Route::post('/erp/accounting/opening-balances/import/commit', 'Erp\ModuleController@openingBalanceImportCommit')->name('erp.accounting.opening-balances.commit');
+    Route::get('/erp/accounting/journal-entries/{journal}/edit', 'Erp\ModuleController@journalEntries')->name('erp.accounting.journals.edit');
+    Route::post('/erp/accounting/journal-entries/{journal}/update', 'Erp\ModuleController@journalEntryReview')->name('erp.accounting.journals.update');
     Route::get('/erp/accounting/journal-entries/{journal}', 'Erp\ModuleController@journalEntryShow')->name('erp.accounting.journals.show');
 
     Route::get('/erp/statements/balance-sheet', 'Erp\ModuleController@balanceSheet')->name('erp.statements.balance-sheet');

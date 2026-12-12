@@ -5,17 +5,17 @@
 
 @section('content')
     @php
-        $oldAccounts = old('line_account', ['', '']);
-        $oldDescriptions = old('line_description', ['', '']);
-        $oldTaxCategories = old('line_tax_category', ['', '']);
-        $oldWithholdingRates = old('line_withholding_tax_rate', ['', '']);
-        $oldDebits = old('line_debit', ['', '']);
-        $oldCredits = old('line_credit', ['', '']);
+        $oldAccounts = old('line_account', $editing ? $editingLines->pluck('account_id')->all() : ['', '']);
+        $oldDescriptions = old('line_description', $editing ? $editingLines->pluck('description')->all() : ['', '']);
+        $oldTaxCategories = old('line_tax_category', $editing ? $editingLines->pluck('tax_category')->all() : ['', '']);
+        $oldWithholdingRates = old('line_withholding_tax_rate', $editing ? $editingLines->pluck('withholding_tax_rate')->all() : ['', '']);
+        $oldDebits = old('line_debit', $editing ? $editingLines->pluck('debit')->all() : ['', '']);
+        $oldCredits = old('line_credit', $editing ? $editingLines->pluck('credit')->all() : ['', '']);
         $journalRowCount = max(2, count($oldAccounts));
     @endphp
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4">
         <div>
-            <h1 class="h3 fw-bold mb-1">Create Journal Entry</h1>
+            <h1 class="h3 fw-bold mb-1">{{ $editing ? 'Edit Journal Entry' : 'Create Journal Entry' }}</h1>
             <p class="text-muted mb-0">Posts directly to the general ledger. Total debits must equal total credits before this entry can be saved.</p>
         </div>
         <div class="d-flex flex-wrap gap-2">
@@ -37,24 +37,24 @@
         <div class="alert alert-success">{{ session('status') }}</div>
     @endif
 
-    <form class="erp-card p-4" method="post" action="{{ route('erp.accounting.journals.review') }}" id="journalForm">
+    <form class="erp-card p-4" method="post" action="{{ $editing ? route('erp.accounting.journals.update', $editing->id) : route('erp.accounting.journals.review') }}" id="journalForm">
         {{ csrf_field() }}
         <div class="row g-3">
             <div class="col-lg-2 col-md-3">
                 <label class="form-label">Journal No</label>
-                <input name="journal_no" class="form-control" value="{{ old('journal_no', $nextJournalNo) }}" required>
+                <input name="journal_no" class="form-control" value="{{ old('journal_no', $editing->journal_no ?? $nextJournalNo) }}" required>
             </div>
             <div class="col-lg-2 col-md-3">
                 <label class="form-label">Journal Date</label>
-                <input name="journal_date" type="date" class="form-control" value="{{ old('journal_date', date('Y-m-d')) }}" required>
+                <input name="journal_date" type="date" class="form-control" value="{{ old('journal_date', $editing->journal_date ?? date('Y-m-d')) }}" required>
             </div>
             <div class="col-lg-3 col-md-6">
                 <label class="form-label">Shipment Job ID</label>
-                <input name="shipment_job_id" class="form-control" value="{{ old('shipment_job_id') }}">
+                <input name="shipment_job_id" class="form-control" value="{{ old('shipment_job_id', $editing->shipment_job_id ?? '') }}">
             </div>
             <div class="col-lg-2 col-md-6">
                 <label class="form-label">Reference No</label>
-                <input name="reference_no" class="form-control" value="{{ old('reference_no') }}">
+                <input name="reference_no" class="form-control" value="{{ old('reference_no', $editing->reference_no ?? '') }}">
             </div>
             <div class="col-lg-3 col-md-6">
                 <label class="form-label">Payee</label>
@@ -63,12 +63,12 @@
                     @foreach($suppliers as $supplier)
                         <option value="{{ $supplier['id'] }}"
                                 data-name="{{ $supplier['name'] }}"
-                                {{ (string) old('payee_supplier_id') === (string) $supplier['id'] ? 'selected' : '' }}>
+                                {{ (string) old('payee_supplier_id', $editingSupplierId) === (string) $supplier['id'] ? 'selected' : '' }}>
                             {{ $supplier['supplier_id'] }} - {{ $supplier['name'] }}
                         </option>
                     @endforeach
                 </select>
-                <input type="hidden" name="payee" id="journalPayeeName" value="{{ old('payee') }}">
+                <input type="hidden" name="payee" id="journalPayeeName" value="{{ old('payee', $editing->payee ?? '') }}">
             </div>
         </div>
 
@@ -145,17 +145,24 @@
 
         <div class="col-12 mt-4">
             <label class="form-label">Memo</label>
-            <textarea name="memo" class="form-control" rows="3">{{ old('memo') }}</textarea>
+            <textarea name="memo" class="form-control" rows="3">{{ old('memo', $editing->memo ?? '') }}</textarea>
         </div>
         <div class="d-flex justify-content-end gap-2 mt-4">
             <a href="{{ route('erp.modules.show', 'accounting') }}" class="btn btn-outline-secondary">Cancel</a>
             <a href="{{ route('erp.accounting.journals') }}" class="btn btn-outline-secondary" onclick="return confirm('Clear all unsaved Journal Entry values?')"><i class="bi bi-arrow-counterclockwise me-1"></i>Clear Form</a>
-            <button class="btn btn-primary" id="postJournalBtn"><i class="bi bi-check2 me-1"></i> Post Journal Entry</button>
+            <button class="btn btn-primary" id="postJournalBtn"><i class="bi bi-check2 me-1"></i> {{ $editing ? 'Save Changes' : 'Post Journal Entry' }}</button>
         </div>
     </form>
 
     <div class="erp-card p-4 mt-4">
-        <h2 class="h6 fw-bold mb-3">Recently Posted Journal Entries</h2>
+        <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
+            <h2 class="h6 fw-bold">Journal Entries <small class="text-muted">Recently Posted Journal Entries</small></h2>
+            <form method="get" action="{{ route('erp.accounting.journals') }}" class="d-flex gap-2">
+                <input name="search" class="form-control form-control-sm" placeholder="Search journal entries" aria-label="Search journal entries" value="{{ request('search') }}">
+                <button class="btn btn-sm btn-outline-primary">Search</button>
+                <a class="btn btn-sm btn-outline-secondary" href="{{ route('erp.accounting.journals') }}">Reset</a>
+            </form>
+        </div>
         <div class="table-responsive">
             <table class="table table-hover align-middle">
                 <thead>
@@ -163,7 +170,10 @@
                     <th>Journal No</th>
                     <th>Date</th>
                     <th>Payee</th>
+                    <th>Reference No</th>
+                    <th>Shipment Job ID</th>
                     <th>Memo</th>
+                    <th>Source</th>
                     <th>Status</th>
                     <th class="text-end">Amount</th>
                     <th class="text-end">Action</th>
@@ -175,16 +185,27 @@
                         <td>{{ $entry->journal_no }}</td>
                         <td>{{ $entry->journal_date }}</td>
                         <td>{{ $entry->payee ?: '-' }}</td>
+                        <td>{{ $entry->reference_no ?: '-' }}</td>
+                        <td>{{ $entry->shipment_job_id ?: '-' }}</td>
                         <td>{{ $entry->memo ?: '-' }}</td>
+                        <td><span class="badge {{ $entry->manual ? 'text-bg-primary' : 'text-bg-secondary' }}">{{ $entry->manual ? 'Manually Encoded' : (stripos((string) $entry->source_type, 'opening_balance') !== false ? 'Imported / Opening Balance' : ($entry->source_type ?: ($entry->source_module ?: 'Unknown'))) }}</span></td>
                         <td><span class="badge text-bg-success text-uppercase">{{ $entry->status }}</span></td>
                         <td class="text-end">{{ number_format($entry->amount, 2) }}</td>
-                        <td class="text-end"><a href="{{ route('erp.accounting.journals.show', $entry->id) }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-eye me-1"></i>View</a></td>
+                        <td class="text-end"><a href="{{ route('erp.accounting.journals.show', $entry->id) }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-eye me-1"></i>View</a>
+                            @if($entry->editable)
+                                <a href="{{ route('erp.accounting.journals.edit', $entry->id) }}" class="btn btn-sm btn-outline-secondary" title="Edit manual journal"><i class="bi bi-pencil me-1"></i>Edit</a>
+                            @endif
+                        </td>
                     </tr>
                 @empty
-                    <tr><td colspan="7" class="text-center text-muted py-4">No journal entries have been posted yet.</td></tr>
+                    <tr><td colspan="10" class="text-center text-muted py-4">No journal entries found.</td></tr>
                 @endforelse
                 </tbody>
             </table>
+        </div>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <small class="text-muted">Showing {{ $recentEntries->firstItem() ?: 0 }} to {{ $recentEntries->lastItem() ?: 0 }} of {{ $recentEntries->total() }} entries</small>
+            {{ $recentEntries->links() }}
         </div>
     </div>
 @endsection
@@ -238,7 +259,7 @@
         $('#journalLines').on('input change', '.line-debit, .line-credit, .line-tax-category, .line-ewt-rate', recalc);
 
         $('#journalPayee').on('change', function () {
-            $('#journalPayeeName').val($(this).find(':selected').data('name') || '');
+            if ($(this).val()) { $('#journalPayeeName').val($(this).find(':selected').data('name') || ''); }
         }).trigger('change');
 
         $('#addJournalLine').on('click', function () {

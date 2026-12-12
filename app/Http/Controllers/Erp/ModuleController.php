@@ -6177,9 +6177,14 @@ class ModuleController extends Controller
             ->with('status', 'Account '.$record->code.' was '.($record->is_active ? 'deactivated' : 'activated').'.');
     }
 
-    public function journalEntries()
+    public function journalEntries($journal = null)
     {
+        $editing = $journal ? $this->editableManualJournal($journal) : null;
+        $editingLines = $editing ? DB::table('journal_entry_lines')->where('journal_entry_id', $editing->id)->orderBy('id')->get() : collect();
         return view('erp.accounting.journal-entries', [
+            'editing' => $editing,
+            'editingLines' => $editingLines,
+            'editingSupplierId' => $editingLines->first()->supplier_id ?? null,
             'accounts' => $this->glAccountOptions(),
             'suppliers' => $this->vendorRows(),
             'nextJournalNo' => $this->peekNextDocumentNumber('journal_voucher', 'JV-', 5),
@@ -6633,8 +6638,9 @@ class ModuleController extends Controller
         ];
     }
 
-    public function journalEntryReview()
+    public function journalEntryReview($journal = null)
     {
+        $editing = $journal ? $this->editableManualJournal($journal) : null;
         $data = request()->validate([
             'journal_no' => 'required|string|max:100',
             'journal_date' => 'required|date',
@@ -6738,29 +6744,46 @@ class ModuleController extends Controller
 
         $this->authorizeAccountingPosting('accounting', 'approve');
         app(PeriodLockService::class)->assertOpen($companyId, $data['journal_date']);
+        if ($editing) {
+            app(PeriodLockService::class)->assertOpen($companyId, $editing->journal_date);
+        }
         $journalNo = trim((string) $data['journal_no']);
-        if (DB::table('journal_entries')->where('company_id', $companyId)->where('journal_no', $journalNo)->exists()) {
+        if (DB::table('journal_entries')->where('company_id', $companyId)->where('journal_no', $journalNo)->where('id', '<>', $editing ? $editing->id : 0)->exists()) {
             return back()->withInput()->withErrors(['journal_no' => 'This journal number already exists.']);
         }
 
-        $journalId = DB::transaction(function () use ($companyId, $journalNo, $lines, $data, $payee, $payeeSupplier) {
-            $id = DB::table('journal_entries')->insertGetId($this->tablePayload('journal_entries', [
-                'company_id' => $companyId,
-                'branch_id' => DB::table('branches')->where('company_id', $companyId)->orderBy('id')->value('id'),
-                'journal_no' => $journalNo,
-                'journal_date' => $data['journal_date'],
-                'source_module' => 'GL',
-                'reference_no' => $data['reference_no'] ?? null,
-                'payee' => $payee,
-                'shipment_job_id' => $data['shipment_job_id'] ?? null,
-                'memo' => $data['memo'] ?? null,
-                'status' => 'posted',
-                'created_by' => auth()->id(),
-                'posted_at' => now(),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]));
+        $before = $editing ? ['journal' => (array) $editing, 'lines' => DB::table('journal_entry_lines')->where('journal_entry_id', $editing->id)->get()->all()] : [];
+        $journalId = DB::transaction(function () use ($companyId, $journalNo, $lines, $data, $payee, $payeeSupplier, $editing) {
+            if ($editing) {
+                $current = $this->editableManualJournal($editing->id, true);
+                app(PeriodLockService::class)->assertOpen($companyId, $current->journal_date);
+                $id = $current->id;
+                DB::table('journal_entries')->where('id', $id)->update([
+                    'journal_no' => $journalNo, 'journal_date' => $data['journal_date'],
+                    'reference_no' => $data['reference_no'] ?? null, 'payee' => $payee,
+                    'shipment_job_id' => $data['shipment_job_id'] ?? null,
+                    'memo' => $data['memo'] ?? null, 'updated_at' => now(),
+                ]);
+                DB::table('journal_entry_lines')->where('journal_entry_id', $id)->delete();
+            } else {
+                $id = DB::table('journal_entries')->insertGetId($this->tablePayload('journal_entries', [
+                    'company_id' => $companyId,
+                    'branch_id' => DB::table('branches')->where('company_id', $companyId)->orderBy('id')->value('id'),
+                    'journal_no' => $journalNo,
+                    'journal_date' => $data['journal_date'],
+                    'source_module' => 'GL',
+                    'reference_no' => $data['reference_no'] ?? null,
+                    'payee' => $payee,
+                    'shipment_job_id' => $data['shipment_job_id'] ?? null,
+                    'memo' => $data['memo'] ?? null,
+                    'status' => 'posted',
+                    'created_by' => auth()->id(),
+                    'posted_at' => now(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]));
 
+            }
             foreach ($lines as $line) {
                 DB::table('journal_entry_lines')->insert([
                     'journal_entry_id' => $id,
@@ -6781,7 +6804,7 @@ class ModuleController extends Controller
             return $id;
         });
 
-        app(ActivityLogger::class)->log('posted', 'journal_entry', $journalId, [], [
+        app(ActivityLogger::class)->log($editing ? 'updated' : 'posted', 'journal_entry', $journalId, $before, [
             'journal_no' => $journalNo,
             'source_module' => 'GL',
             'payee' => $payee,
@@ -6791,7 +6814,7 @@ class ModuleController extends Controller
 
         return redirect()
             ->route('erp.accounting.journals.show', $journalId)
-            ->with('status', 'Journal entry '.$journalNo.' was posted successfully.');
+            ->with('status', 'Journal entry '.$journalNo.($editing ? ' was updated successfully.' : ' was posted successfully.'));
     }
 
     public function journalEntryShow($journal)
@@ -6824,34 +6847,45 @@ class ModuleController extends Controller
         return $this->nextDocumentNumber($documentType, $prefix, $padding, false);
     }
 
+    private function editableManualJournal($id, $lock = false)
+    {
+        $this->authorizeAccountingPosting('accounting', 'approve');
+        $query = DB::table('journal_entries')->where('company_id', $this->defaultCompanyId())->where('id', $id);
+        if ($lock) {
+            $query->lockForUpdate();
+        }
+        $entry = $query->first();
+        abort_unless($entry, 404);
+        abort_unless(\App\Models\JournalEntry::isManualEntry($entry) && $entry->status === 'posted'
+            && empty($entry->reversed_entry_id) && ($entry->posting_type ?? 'original') === 'original'
+            && !DB::table('journal_entries')->where('reversed_entry_id', $id)->exists(), 403);
+        app(PeriodLockService::class)->assertOpen($this->defaultCompanyId(), $entry->journal_date);
+        return $entry;
+    }
+
     private function recentJournalEntries()
     {
-        if (!Schema::hasTable('journal_entries')) {
-            return collect();
-        }
-
-        return DB::table('journal_entries')
-            ->where('company_id', $this->defaultCompanyId())
-            ->orderBy('journal_date', 'desc')
-            ->orderBy('id', 'desc')
-            ->limit(15)
-            ->get()
-            ->map(function ($entry) {
-                $totals = DB::table('journal_entry_lines')
-                    ->where('journal_entry_id', $entry->id)
-                    ->selectRaw('SUM(debit) as debit_total, SUM(credit) as credit_total')
-                    ->first();
-
-                return (object) [
-                    'id' => $entry->id,
-                    'journal_no' => $entry->journal_no,
-                    'journal_date' => $entry->journal_date,
-                    'payee' => $entry->payee,
-                    'memo' => $entry->memo,
-                    'status' => $entry->status,
-                    'amount' => (float) ($totals->debit_total ?? 0),
-                ];
+        $query = DB::table('journal_entries')->where('company_id', $this->defaultCompanyId());
+        $search = trim((string) request('search', ''));
+        if ($search !== '') {
+            $query->where(function ($query) use ($search) {
+                foreach (['journal_no', 'reference_no', 'shipment_job_id', 'payee', 'memo', 'source_module', 'source_type'] as $column) {
+                    $query->orWhere($column, 'like', '%'.$search.'%');
+                }
             });
+        }
+        $entries = $query->orderBy('journal_date', 'desc')->orderBy('id', 'desc')->paginate(10);
+        $entries->appends(['search' => $search]);
+        $totals = DB::table('journal_entry_lines')->whereIn('journal_entry_id', $entries->pluck('id')->all())
+            ->selectRaw('journal_entry_id, SUM(debit) as amount')->groupBy('journal_entry_id')->pluck('amount', 'journal_entry_id');
+        $reversed = DB::table('journal_entries')->whereIn('reversed_entry_id', $entries->pluck('id')->all())->pluck('reversed_entry_id')->all();
+        foreach ($entries as $entry) {
+            $entry->amount = (float) ($totals[$entry->id] ?? 0);
+            $entry->manual = \App\Models\JournalEntry::isManualEntry($entry);
+            $entry->editable = $entry->manual && $entry->status === 'posted' && empty($entry->reversed_entry_id)
+                && ($entry->posting_type ?? 'original') === 'original' && !in_array($entry->id, $reversed);
+        }
+        return $entries;
     }
 
     public function balanceSheet()

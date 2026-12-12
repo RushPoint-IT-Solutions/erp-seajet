@@ -94,6 +94,36 @@ class JournalEntryModuleTest extends TestCase
             'credit' => 1250,
         ]);
 
+        $this->get(route('erp.accounting.journals', ['search' => 'JV-MODULE-TEST']))
+            ->assertStatus(200)->assertSee('Manually Encoded')->assertSee('JV-MODULE-TEST')
+            ->assertSee(route('erp.accounting.journals.edit', $journalId), false);
+        $this->get(route('erp.accounting.journals', ['search' => 'NO-MATCH-ENTRY']))
+            ->assertStatus(200)->assertDontSee('JV-MODULE-TEST')->assertSee('No journal entries found.');
+        $this->get(route('erp.accounting.journals.edit', $journalId))
+            ->assertStatus(200)->assertSee('Edit Journal Entry')->assertSee('1250');
+        $update = [
+            'journal_no' => 'JV-MODULE-TEST', 'journal_date' => '2026-08-30',
+            'payee_supplier_id' => $supplier->id, 'memo' => 'Updated manual journal',
+            'line_account' => $accounts, 'line_debit' => ['2500', ''],
+            'line_credit' => ['', '2500'],
+        ];
+        $this->post(route('erp.accounting.journals.update', $journalId), $update)
+            ->assertRedirect(route('erp.accounting.journals.show', $journalId));
+        $this->assertEquals(2, DB::table('journal_entry_lines')->where('journal_entry_id', $journalId)->count());
+        $this->assertDatabaseHas('journal_entry_lines', ['journal_entry_id' => $journalId, 'debit' => 2500]);
+        $this->assertDatabaseHas('journal_entries', ['id' => $journalId, 'memo' => 'Updated manual journal']);
+        // Restore the tax-tagged values used by the report assertions below.
+        $update['line_debit'] = ['1250', ''];
+        $update['line_credit'] = ['', '1250'];
+        $update['line_tax_category'] = ['VAT12', ''];
+        $update['line_withholding_tax_rate'] = ['2', '0'];
+        $this->post(route('erp.accounting.journals.update', $journalId), $update)->assertStatus(302);
+        DB::table('journal_entries')->where('id', $journalId)->update(['source_type' => 'purchase_document']);
+        $this->withExceptionHandling();
+        $this->get(route('erp.accounting.journals.edit', $journalId))->assertStatus(403);
+        $this->post(route('erp.accounting.journals.update', $journalId), $update)->assertStatus(403);
+        DB::table('journal_entries')->where('id', $journalId)->update(['source_type' => null]);
+
         $report = $this->get(route('erp.reports.workbook', [
             'report' => 'general-journal',
             'period' => '2026-08',
