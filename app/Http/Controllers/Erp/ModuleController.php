@@ -13696,10 +13696,13 @@ class ModuleController extends Controller
 
     public function financialStatementsReport()
     {
-        $period = request('period', 'May 2026');
+        $period = request('period', date('Y-m'));
+        $selectedMonth = \DateTime::createFromFormat('!Y-m', $period)
+            ?: \DateTime::createFromFormat('!F Y', $period);
+        $period = $selectedMonth ? $selectedMonth->format('Y-m') : date('Y-m');
         $currency = request('currency', 'PHP');
         $company = Schema::hasTable('companies') ? DB::table('companies')->where('id', $this->defaultCompanyId())->first() : null;
-        $incomeStatement = $this->incomeStatementBudgetSummary($period, $currency);
+        $incomeStatement = $this->incomeStatementBudgetSummary(date('F Y', strtotime($period.'-01')), $currency);
 
         $summaryCards = [
             ['label' => 'Revenue MTD', 'value' => 'PHP '.number_format($incomeStatement['totals']['operating_revenue']['actual'], 2), 'icon' => 'bi-graph-up-arrow', 'tone' => 'success'],

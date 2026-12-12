@@ -127,8 +127,8 @@
         </div>
         <div class="d-flex flex-wrap gap-2">
             <a href="{{ route('erp.reports.index') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Reports</a>
-            <a href="{{ route('erp.export', 'financial-statements-excel') }}" class="btn btn-outline-secondary"><i class="bi bi-file-earmark-excel me-1"></i>Excel</a>
-            <a href="{{ route('erp.export', 'financial-statements-pdf') }}" class="btn btn-outline-secondary"><i class="bi bi-filetype-pdf me-1"></i>PDF</a>
+            <a href="{{ route('erp.export', ['type' => 'financial-statements-excel', 'period' => $period, 'currency' => $currency]) }}" class="btn btn-outline-secondary"><i class="bi bi-file-earmark-excel me-1"></i>Excel</a>
+            <a href="{{ route('erp.export', ['type' => 'financial-statements-pdf', 'period' => $period, 'currency' => $currency]) }}" class="btn btn-outline-secondary"><i class="bi bi-filetype-pdf me-1"></i>PDF</a>
             <button class="btn btn-primary" onclick="window.print()"><i class="bi bi-printer me-1"></i>Print</button>
         </div>
     </div>
@@ -137,11 +137,7 @@
         <div class="row g-3 align-items-end">
             <div class="col-md-3">
                 <label class="form-label">Period</label>
-                <select name="period" class="form-select">
-                    @foreach(['May 2026', 'April 2026', 'Q2 2026', 'YTD 2026'] as $option)
-                        <option value="{{ $option }}" {{ $period === $option ? 'selected' : '' }}>{{ $option }}</option>
-                    @endforeach
-                </select>
+                <input type="month" name="period" class="form-control" value="{{ $period }}" required>
             </div>
             <div class="col-md-3">
                 <label class="form-label">Currency</label>
