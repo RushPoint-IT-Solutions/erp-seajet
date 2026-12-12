@@ -23,7 +23,7 @@
     <div class="row g-3 mb-4">
         @foreach($kpis as $kpi)
             <div class="col-12 col-sm-6 col-xl-3">
-                <div class="erp-card kpi-card p-3">
+                <button type="button" class="erp-card kpi-card p-3 w-100 text-start" data-bs-toggle="modal" data-bs-target="#dashboardDetailsModal" data-details-url="{{ route('erp.dashboard.details', strtolower(str_replace(' ', '-', $kpi['label']))) }}" data-details-title="{{ $kpi['label'] }}" aria-label="View {{ $kpi['label'] }} details">
                     <div class="d-flex justify-content-between align-items-start">
                         <div>
                             <div class="text-muted small">{{ $kpi['label'] }}</div>
@@ -32,7 +32,7 @@
                         </div>
                         <span class="kpi-icon"><i class="bi {{ $kpi['icon'] }}"></i></span>
                     </div>
-                </div>
+                </button>
             </div>
         @endforeach
     </div>
@@ -129,10 +129,70 @@
             </div>
         </div>
     </div>
+    <div class="modal fade" id="dashboardDetailsModal" tabindex="-1" aria-labelledby="dashboardDetailsTitle" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="dashboardDetailsTitle">Dashboard Details</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="dashboardDetailsStatus" role="status" class="mb-3">Loading records…</div>
+                    <div id="dashboardDetailsContent" hidden>
+                        <div class="d-flex justify-content-between align-items-center gap-2 mb-3">
+                            <strong id="dashboardDetailsTotal"></strong>
+                            <a id="dashboardDetailsExport" class="btn btn-outline-success btn-sm">Download Excel (all records)</a>
+                        </div>
+                        <div class="table-responsive"><table id="dashboardDetailsTable" class="table table-striped table-hover align-middle w-100"></table></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
 @endsection
 
 @push('scripts')
 <script>
+    var dashboardDetailsTable;
+    var dashboardDetailsRequest = 0;
+    document.getElementById('dashboardDetailsModal').addEventListener('show.bs.modal', function (event) {
+        var trigger = event.relatedTarget;
+        var url = trigger.getAttribute('data-details-url');
+        var request = ++dashboardDetailsRequest;
+        var status = document.getElementById('dashboardDetailsStatus');
+        document.getElementById('dashboardDetailsTitle').textContent = trigger.getAttribute('data-details-title');
+        document.getElementById('dashboardDetailsContent').hidden = true;
+        status.textContent = 'Loading records…';
+        fetch(url, { headers: { 'Accept': 'application/json' } })
+            .then(function (response) {
+                if (!response.ok) { throw new Error('Unable to load records. Please close and try again.'); }
+                return response.json();
+            })
+            .then(function (data) {
+                if (request !== dashboardDetailsRequest) { return; }
+                var records = data.rows.map(function (row) { return data.columns.map(function (column) { return row[column]; }); });
+                document.getElementById('dashboardDetailsContent').hidden = false;
+                if (dashboardDetailsTable) {
+                    dashboardDetailsTable.clear().rows.add(records).draw();
+                } else {
+                    dashboardDetailsTable = $('#dashboardDetailsTable').DataTable({
+                        data: records,
+                        columns: data.columns.map(function (column) {
+                            return { title: column, className: column === 'Amount' ? 'text-end' : '', render: column === 'Amount' ? DataTable.render.number(',', '.', 2) : DataTable.render.text() };
+                        }),
+                        pageLength: 10, lengthChange: false, order: [[0, 'desc']],
+                        language: { search: '', searchPlaceholder: 'Search records' }
+                    });
+                }
+                status.textContent = data.rows.length + ' records · Amounts in {{ config('erp.currency') }}';
+                document.getElementById('dashboardDetailsTotal').textContent = 'Total: {{ config('erp.currency') }} ' + Number(data.total).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                document.getElementById('dashboardDetailsExport').href = url + '?format=xlsx';
+            })
+            .catch(function (error) {
+                if (request === dashboardDetailsRequest) { status.textContent = error.message; }
+            });
+    });
+
     var financialChart = @json($chart);
     var agingChart = @json($aging);
     var financialSeries = [];

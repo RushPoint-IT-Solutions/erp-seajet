@@ -24,6 +24,7 @@ Route::post('/webhooks/stripe', 'Erp\ModuleController@stripeWebhook')->name('erp
 Route::middleware(['auth', 'permission.access'])->group(function () {
     Route::get('/', 'Erp\DashboardController@index')->name('erp.dashboard');
     Route::get('/erp/transactions/data', 'Erp\DashboardController@transactions')->name('erp.transactions.data');
+    Route::get('/erp/dashboard/details/{metric}', 'Erp\DashboardController@details')->name('erp.dashboard.details');
     Route::get('/erp/notifications', 'Erp\ModuleController@notifications')->name('erp.notifications');
     Route::get('/erp/action/approval-matrix', 'Erp\ModuleController@approvalMatrix')->name('erp.approval-matrix');
     Route::get('/erp/action/{action}', 'Erp\ModuleController@action')->name('erp.action');

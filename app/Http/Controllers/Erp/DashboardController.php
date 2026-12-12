@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use App\Services\Security\RbacService;
+use App\Services\Reports\XlsxReportExporter;
 
 class DashboardController extends Controller
 {
@@ -101,6 +102,99 @@ class DashboardController extends Controller
         }
 
         return view('erp.dashboard', compact('kpis', 'transactions', 'aging', 'chart', 'approvalQueue', 'dashboardAccess', 'quickActions'));
+    }
+
+    public function details($metric)
+    {
+        $definitions = [
+            'revenue' => ['Revenue', ['ar']],
+            'accounts-receivable' => ['Accounts Receivable', ['ar']],
+            'expenses' => ['Expenses', ['ap']],
+            'accounts-payable' => ['Accounts Payable', ['ap']],
+            'profit' => ['Profit', ['ar', 'ap']],
+            'cash-balance' => ['Cash Balance', ['banking']],
+            'bank-deposits' => ['Bank Deposits', ['banking']],
+            'current-vat-due' => ['Current VAT Due', ['accounting']],
+        ];
+        abort_unless(isset($definitions[$metric]), 404);
+        $rbac = app(RbacService::class);
+        $user = auth()->user();
+        $access = [
+            'ar' => $rbac->allows($user, 'invoices', 'view') || $rbac->allows($user, 'payments', 'view'),
+            'ap' => $rbac->allows($user, 'payables', 'view'),
+            'banking' => $rbac->allows($user, 'banking', 'view'),
+            'accounting' => $rbac->allows($user, 'accounting', 'view'),
+        ];
+        foreach ($definitions[$metric][1] as $permission) {
+            abort_unless($access[$permission], 403);
+        }
+
+        $rows = [];
+        foreach (['sales_documents' => 'Sales', 'purchase_documents' => 'Purchase'] as $table => $type) {
+            $sales = $table === 'sales_documents';
+            $included = $sales
+                ? in_array($metric, ['revenue', 'accounts-receivable', 'profit', 'current-vat-due'], true)
+                : in_array($metric, ['expenses', 'accounts-payable', 'profit', 'current-vat-due'], true);
+            if (!$included || !Schema::hasTable($table)) {
+                continue;
+            }
+            $partyTable = $sales ? 'customers' : 'suppliers';
+            $partyKey = $sales ? 'customer_id' : 'supplier_id';
+            $query = DB::table($table)->leftJoin($partyTable, $partyTable.'.id', '=', $table.'.'.$partyKey)
+                ->select($table.'.*', $partyTable.'.name as party_name')
+                ->whereNotIn($table.'.status', ['cancelled', 'voided']);
+            $this->scopeCompany($query, $table);
+            foreach ($query->orderBy($table.'.document_date', 'desc')->get() as $document) {
+                $amount = (float) $document->grand_total;
+                if (in_array($metric, ['accounts-receivable', 'accounts-payable'], true)) {
+                    $amount -= (float) $document->paid_total;
+                } elseif ($metric === 'current-vat-due') {
+                    $amount = (float) $document->tax_total;
+                }
+                if (!$sales && in_array($metric, ['profit', 'current-vat-due'], true)) {
+                    $amount = -$amount;
+                }
+                $rows[] = ['Date' => $document->document_date, 'Reference' => $document->document_no,
+                    'Party / Bank' => $document->party_name ?: '-', 'Type' => $type,
+                    'Status' => $document->status, 'Amount' => $amount];
+            }
+        }
+        if ($metric === 'cash-balance' && Schema::hasTable('bank_accounts')) {
+            $query = DB::table('bank_accounts')->where('is_active', true);
+            $this->scopeCompany($query, 'bank_accounts');
+            foreach ($query->orderBy('bank_name')->get() as $bank) {
+                $rows[] = ['Date' => '', 'Reference' => $bank->account_no, 'Party / Bank' => $bank->bank_name,
+                    'Type' => $bank->account_name, 'Status' => 'Active', 'Amount' => (float) $bank->book_balance];
+            }
+        }
+        if ($metric === 'bank-deposits' && Schema::hasTable('bank_transactions')) {
+            $query = DB::table('bank_transactions')->leftJoin('bank_accounts', 'bank_accounts.id', '=', 'bank_transactions.bank_account_id')
+                ->select('bank_transactions.*', 'bank_accounts.bank_name')->where('is_reconciled', false);
+            $this->scopeCompany($query, 'bank_transactions');
+            foreach ($query->orderBy('transaction_date', 'desc')->get() as $transaction) {
+                $rows[] = ['Date' => $transaction->transaction_date, 'Reference' => $transaction->reference_no ?: '-',
+                    'Party / Bank' => $transaction->bank_name, 'Type' => $transaction->description ?: $transaction->transaction_type,
+                    'Status' => 'Unreconciled', 'Amount' => (float) $transaction->debit];
+            }
+        }
+        $title = $definitions[$metric][0];
+        $columns = ['Date', 'Reference', 'Party / Bank', 'Type', 'Status', 'Amount'];
+        $total = array_sum(array_column($rows, 'Amount'));
+        if (in_array($metric, ['accounts-receivable', 'accounts-payable'], true)) {
+            $total = max(0, $total);
+        }
+        if (request('format') === 'xlsx') {
+            $exportRows = $rows;
+            $exportRows[] = ['Reference' => 'TOTAL', 'Amount' => $total, '_subtotal' => true];
+            $path = app(XlsxReportExporter::class)->create([[
+                'name' => $title, 'title' => $title, 'period' => 'All records - Amounts in '.config('erp.currency'),
+                'columns' => $columns, 'rows' => $exportRows,
+            ]]);
+            return response()->download($path, 'dashboard-'.$metric.'.xlsx', [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            ])->deleteFileAfterSend(true);
+        }
+        return response()->json(compact('title', 'columns', 'rows', 'total'));
     }
 
     public function transactions()
