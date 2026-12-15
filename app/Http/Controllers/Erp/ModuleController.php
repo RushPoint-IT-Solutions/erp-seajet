@@ -3164,6 +3164,10 @@ class ModuleController extends Controller
             }
             $releasedPayments = $paymentQuery->where(function ($query) {
                 $query->whereIn(DB::raw('LOWER(TRIM(status))'), ['released', 'posted']);
+                // Voucher preparation can settle a bill before release.
+                if (Schema::hasColumn('payments', 'applied_to_bill')) {
+                    $query->orWhere('applied_to_bill', '>', 0);
+                }
                 if (Schema::hasColumn('payments', 'approval_status')) {
                     $query->orWhereRaw("LOWER(TRIM(approval_status)) = 'released'");
                 }
@@ -3173,11 +3177,12 @@ class ModuleController extends Controller
                 $throughCutoff = 0;
                 $afterCutoff = 0;
                 foreach ($payments as $payment) {
+                    $amount = isset($payment->applied_to_bill) ? (float) $payment->applied_to_bill : (float) $payment->amount;
                     $postingDate = $payment->payment_date ?? $payment->created_at ?? null;
                     if ($postingDate && substr($postingDate, 0, 10) > $filters['as_of']) {
-                        $afterCutoff += (float) $payment->amount;
+                        $afterCutoff += $amount;
                     } else {
-                        $throughCutoff += (float) $payment->amount;
+                        $throughCutoff += $amount;
                     }
                 }
                 return ['through' => $throughCutoff, 'after' => $afterCutoff];

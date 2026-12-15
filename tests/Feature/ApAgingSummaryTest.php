@@ -190,4 +190,40 @@ class ApAgingSummaryTest extends TestCase
         $this->assertSame(['DEC-ENCODED'], $data['rows']->pluck('number')->all());
     }
 
+    public function test_approved_december_voucher_already_applied_to_bill_is_added_back_in_november()
+    {
+        Schema::create('payments', function (Blueprint $table) {
+            $table->increments('id');
+            $table->integer('company_id')->default(1);
+            $table->integer('supplier_id')->default(1);
+            $table->string('bill_no');
+            $table->string('currency')->default('PHP');
+            $table->string('status')->default('approved');
+            $table->string('approval_status')->default('Approved');
+            $table->date('payment_date');
+            $table->decimal('amount', 18, 2);
+            $table->decimal('applied_to_bill', 18, 2)->nullable();
+        });
+        DB::table('purchase_documents')->insert([
+            'document_no' => 'BILL-M06439', 'document_date' => '2026-11-12',
+            'grand_total' => 117458.16, 'paid_total' => 117458.16, 'status' => 'paid',
+        ]);
+        DB::table('payments')->insert([
+            'bill_no' => 'BILL-M06439', 'payment_date' => '2026-12-03',
+            'amount' => 117458.16, 'applied_to_bill' => 117458.16,
+        ]);
+        request()->merge(['as_of' => '2026-11-30']);
+        $data = app(ModuleController::class)->apAging()->getData();
+        $this->assertCount(1, $data['rows']);
+        $this->assertEquals(117458.16, $data['rows']->first()['balance']);
+        $this->assertEquals(0, $data['rows']->first()['paid']);
+        $this->assertEquals([117458.16, 0, 0, 0], $data['rows']->first()['buckets']);
+        request()->merge(['as_of' => '2026-12-03']);
+        $this->assertCount(0, app(ModuleController::class)->apAging()->getData()['rows']);
+
+        DB::table('payments')->update(['applied_to_bill' => 0]);
+        request()->merge(['as_of' => '2026-11-30']);
+        $this->assertCount(0, app(ModuleController::class)->apAging()->getData()['rows']);
+    }
+
 }
