@@ -3153,6 +3153,9 @@ class ModuleController extends Controller
         abort_if($filters['ap_account_id'] && !$selectedAccount, 422, 'Select a company A/P account.');
         $asOf = \Carbon\Carbon::parse($filters['as_of'])->startOfDay();
         $releasedPayments = collect();
+        $billDate = Schema::hasColumn('purchase_documents', 'created_at')
+            ? DB::raw('COALESCE(purchase_documents.created_at, purchase_documents.document_date)')
+            : 'purchase_documents.document_date';
         if (Schema::hasTable('payments') && Schema::hasColumn('payments', 'bill_no')) {
             $paymentQuery = DB::table('payments')->where('company_id', $this->defaultCompanyId())
                 ->whereNotIn(DB::raw('LOWER(TRIM(status))'), ['cancelled', 'canceled', 'voided', 'void', 'deleted']);
@@ -3166,13 +3169,25 @@ class ModuleController extends Controller
                 }
             })->get()->groupBy(function ($payment) {
                 return $payment->supplier_id.'|'.$payment->bill_no.'|'.strtoupper($payment->currency ?: 'PHP');
-            })->map(function ($payments) { return $payments->sum('amount'); });
+            })->map(function ($payments) use ($filters) {
+                $throughCutoff = 0;
+                $afterCutoff = 0;
+                foreach ($payments as $payment) {
+                    $postingDate = $payment->payment_date ?? $payment->created_at ?? null;
+                    if ($postingDate && substr($postingDate, 0, 10) > $filters['as_of']) {
+                        $afterCutoff += (float) $payment->amount;
+                    } else {
+                        $throughCutoff += (float) $payment->amount;
+                    }
+                }
+                return ['through' => $throughCutoff, 'after' => $afterCutoff];
+            });
         }
         $rows = Schema::hasTable('purchase_documents') ? DB::table('purchase_documents')
             ->leftJoin('suppliers', 'suppliers.id', '=', 'purchase_documents.supplier_id')
             ->where('purchase_documents.company_id', $this->defaultCompanyId())
-            ->whereNotIn(DB::raw('LOWER(TRIM(purchase_documents.status))'), ['paid', 'cancelled', 'canceled', 'voided', 'void', 'deleted'])
-            ->whereDate('purchase_documents.document_date', '<=', $filters['as_of'])
+            ->whereNotIn(DB::raw('LOWER(TRIM(purchase_documents.status))'), ['cancelled', 'canceled', 'voided', 'void', 'deleted'])
+            ->whereDate($billDate, '<=', $filters['as_of'])
             ->when($filters['currency'] !== 'All Currency', function ($query) use ($filters) {
                 $query->where('purchase_documents.currency', $filters['currency']);
             })
@@ -3180,15 +3195,18 @@ class ModuleController extends Controller
             ->get(['purchase_documents.*', 'suppliers.name as supplier_name'])
             ->map(function ($bill) use ($releasedPayments) {
                 $key = $bill->supplier_id.'|'.$bill->document_no.'|'.strtoupper($bill->currency ?: 'PHP');
-                // Released payments may predate synchronization of the bill's saved total.
-                // Use the larger total so synchronized payments are never deducted twice.
-                $bill->paid_total = max((float) $bill->paid_total, (float) $releasedPayments->get($key, 0));
+                $payments = $releasedPayments->get($key, ['through' => 0, 'after' => 0]);
+                // Recover the balance before later payments, preserving legacy paid
+                // amounts and avoiding double deduction of synchronized payments.
+                $bill->paid_total = max($payments['through'], (float) $bill->paid_total - $payments['after']);
+                $bill->aging_date = substr($bill->created_at ?? $bill->document_date, 0, 10);
+                $bill->settled_without_later_payments = strtolower(trim($bill->status)) === 'paid' && $payments['after'] <= 0;
                 return $bill;
             })
             ->filter(function ($bill) use ($selectedAccount, $apAccounts) {
                 // Settle at bill-currency precision before PHP conversion. Otherwise
                 // sub-cent rounding left on a paid foreign bill can appear in aging.
-                if (round(max(0, (float) $bill->grand_total - (float) $bill->paid_total), 2) <= 0) {
+                if ($bill->settled_without_later_payments || round(max(0, (float) $bill->grand_total - (float) $bill->paid_total), 2) <= 0) {
                     return false;
                 }
                 if (!$selectedAccount) { return true; }
@@ -3212,13 +3230,13 @@ class ModuleController extends Controller
                 $due = $this->reportPhpAmount($bill->grand_total, $bill);
                 $paid = $this->reportPhpAmount($bill->paid_total, $bill);
                 $balance = max(0, $due - $paid);
-                $age = \Carbon\Carbon::parse($bill->document_date)->startOfDay()->diffInDays($asOf);
+                $age = \Carbon\Carbon::parse($bill->aging_date)->startOfDay()->diffInDays($asOf);
                 $buckets = [0, 0, 0, 0];
                 $buckets[$age <= 30 ? 0 : ($age <= 60 ? 1 : ($age <= 90 ? 2 : 3))] = $balance;
                 return [
                     'supplier_key' => $bill->supplier_id, 'supplier' => $bill->supplier_name ?: '-',
                     'currency' => $bill->currency ?: 'PHP', 'id' => $bill->id,
-                    'number' => $bill->document_no, 'date' => $bill->document_date,
+                    'number' => $bill->document_no, 'date' => $bill->aging_date,
                     'due' => $due, 'paid' => $paid,
                     'balance' => $balance, 'buckets' => $buckets,
                 ];
@@ -3240,7 +3258,7 @@ class ModuleController extends Controller
         $currencyTotals = $rows->groupBy('currency')->map($summarize);
 
         if (request('format') === 'excel') {
-            $columns = ['Supplier', 'Bill No.', 'Bill Date', 'Original Currency', 'Total Due (PHP)', 'Paid (PHP)', 'Balance (PHP)', '1-30 Days (PHP)', '31-60 Days (PHP)', '61-90 Days (PHP)', 'Over 90 Days (PHP)'];
+            $columns = ['Supplier', 'Bill No.', 'Encoded Date', 'Original Currency', 'Total Due (PHP)', 'Paid (PHP)', 'Balance (PHP)', '1-30 Days (PHP)', '31-60 Days (PHP)', '61-90 Days (PHP)', 'Over 90 Days (PHP)'];
             $exportRows = $rows->map(function ($row) use ($columns) {
                 return array_combine($columns, array_merge([
                     $row['supplier'], $row['number'], $row['date'], $row['currency'], $row['due'], $row['paid'], $row['balance'],

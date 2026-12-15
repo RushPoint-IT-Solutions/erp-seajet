@@ -151,4 +151,43 @@ class ApAgingSummaryTest extends TestCase
         $this->assertCount(0, $settled['companies']);
         $this->assertCount(0, $settled['currencyTotals']);
     }
+    public function test_november_cutoff_includes_ap_paid_in_december_and_uses_encoded_date()
+    {
+        Schema::table('purchase_documents', function (Blueprint $table) {
+            $table->timestamp('created_at')->nullable();
+        });
+        Schema::create('payments', function (Blueprint $table) {
+            $table->increments('id');
+            $table->integer('company_id')->default(1);
+            $table->integer('supplier_id')->default(1);
+            $table->string('bill_no');
+            $table->string('currency')->default('PHP');
+            $table->string('status')->default('released');
+            $table->date('payment_date');
+            $table->decimal('amount', 18, 2);
+        });
+        DB::table('purchase_documents')->insert([
+            'document_no' => 'NOV-AP', 'document_date' => '2026-09-01',
+            'created_at' => '2026-11-30 23:59:59', 'status' => 'paid', 'paid_total' => 150,
+        ]);
+        DB::table('purchase_documents')->insert([
+            'document_no' => 'DEC-ENCODED', 'document_date' => '2026-11-01',
+            'created_at' => '2026-12-01 00:00:00', 'paid_total' => 0,
+        ]);
+        DB::table('payments')->insert([
+            ['bill_no' => 'NOV-AP', 'payment_date' => '2026-11-30', 'amount' => 50],
+            ['bill_no' => 'NOV-AP', 'payment_date' => '2026-12-14', 'amount' => 100],
+        ]);
+        request()->merge(['as_of' => '2026-11-30']);
+        $data = app(ModuleController::class)->apAging()->getData();
+        $this->assertSame(['NOV-AP'], $data['rows']->pluck('number')->all());
+        $this->assertEquals(100, $data['rows']->first()['balance']);
+        $this->assertEquals(50, $data['rows']->first()['paid']);
+        $this->assertEquals([100, 0, 0, 0], $data['rows']->first()['buckets']);
+        $this->assertSame('2026-11-30', $data['rows']->first()['date']);
+        request()->merge(['as_of' => '2026-12-14']);
+        $data = app(ModuleController::class)->apAging()->getData();
+        $this->assertSame(['DEC-ENCODED'], $data['rows']->pluck('number')->all());
+    }
+
 }

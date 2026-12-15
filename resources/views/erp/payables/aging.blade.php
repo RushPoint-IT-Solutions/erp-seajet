@@ -12,7 +12,7 @@
 @section('content')
 @php($bucketLabels = ['1–30 Days', '31–60 Days', '61–90 Days', 'Over 90 Days'])
 <div class="d-flex justify-content-between flex-wrap gap-3 mb-3">
-<div><h1 class="h3 fw-bold">AP Aging Report</h1><p class="text-muted">Outstanding bills by supplier, aged from bill date.</p></div>
+<div><h1 class="h3 fw-bold">AP Aging Report</h1><p class="text-muted">Outstanding bills by supplier, aged from AP encoded date.</p></div>
 <div class="aging-controls">
 <button class="btn btn-outline-primary" onclick="printAging('summary')">Print Summary</button>
 <button class="btn btn-outline-primary" onclick="printAging('detail')">Print Detail</button>
@@ -20,7 +20,7 @@
 </div></div>
 <div class="aging-print-heading"><strong>SEA-JET INTERNATIONAL FORWARDERS, INC.</strong></div>
 <p>As of: <strong>{{ $filters['as_of'] ?: date('Y-m-d') }}</strong> · {{ $filters['currency'] }} · {{ $selectedAccount ? $selectedAccount->name : 'All A/P Accounts' }} · Amounts in PHP</p>
-<p class="small text-muted">All amounts are in PHP using the bill's recorded conversion rate. Currency identifies the original bill currency. Balances reflect current payments. The selected date controls bill inclusion and age; this is not a historical balance reconstruction. Same-day bills are included in 1–30 days.</p>
+<p class="small text-muted">All amounts are in PHP using the bill's recorded conversion rate. Currency identifies the original bill currency. The selected date controls AP encoded-date inclusion and age. Payments posted after the cutoff are added back to the outstanding balance. Entries without an encoded date use the bill date. Same-day entries are included in 1–30 days.</p>
 <form method="get" class="erp-card p-3 mb-3 aging-controls" action="{{ route('erp.payables.aging') }}">
 <div class="row g-3 align-items-end"><div class="col-md-3"><label class="form-label">As of Date</label><input type="date" name="as_of" class="form-control" value="{{ $filters['as_of'] }}"></div>
 @foreach(['currency' => ['All Currency','PHP','USD']] as $field => $options)
@@ -39,7 +39,7 @@
 @empty<tr><td colspan="7" class="text-center py-4">No unpaid active bills found for the selected filters.</td></tr>@endforelse
 </tbody><tfoot>@foreach($currencyTotals as $currency => $totals)<tr><td>Total</td><td>{{ $currency }}</td>@foreach($totals['buckets'] as $amount)<td class="aging-number">{{ number_format($amount,2) }}</td>@endforeach<td class="aging-number">{{ number_format($totals['balance'],2) }}</td></tr>@endforeach</tfoot></table></div></section>
 <section class="erp-card p-3 mb-4 aging-detail"><h2 class="h6 fw-bold mb-3">Detail by Supplier / Bill</h2><div class="table-responsive"><table class="aging-table">
-<thead><tr><th>Bill No.</th><th>Bill Date</th><th class="aging-number">Total Due</th><th class="aging-number">Paid</th><th class="aging-number">Balance</th>@foreach($bucketLabels as $label)<th class="aging-number">{{ $label }}</th>@endforeach</tr></thead><tbody>
+<thead><tr><th>Bill No.</th><th>Encoded Date</th><th class="aging-number">Total Due</th><th class="aging-number">Paid</th><th class="aging-number">Balance</th>@foreach($bucketLabels as $label)<th class="aging-number">{{ $label }}</th>@endforeach</tr></thead><tbody>
 @forelse($companies as $company)
 <tr class="aging-company"><td colspan="2">{{ $company['name'] }} ({{ $company['currency'] }})</td><td class="aging-number">{{ number_format($company['due'],2) }}</td><td class="aging-number">{{ number_format($company['paid'],2) }}</td><td class="aging-number">{{ number_format($company['balance'],2) }}</td>@foreach($company['buckets'] as $amount)<td class="aging-number">{{ number_format($amount,2) }}</td>@endforeach</tr>
 @foreach($company['invoices']->sortBy('date') as $invoice)
