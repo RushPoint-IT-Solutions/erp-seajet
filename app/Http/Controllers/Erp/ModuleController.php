@@ -11879,7 +11879,7 @@ class ModuleController extends Controller
         request()->validate([
             'period' => ['required', 'date_format:Y-m'],
             'account_id' => ['required'],
-            'column' => ['required', 'in:BEGINNING BALANCE,SALES BOOK,SOA,CASH RECEIPTS BOOK,CASH DISBURSEMENT BOOK,JOURNAL BOOK,ENDING TRIAL BALANCE'],
+            'column' => ['required', 'in:BEGINNING BALANCE,SALES BOOK,SOA,CASH RECEIPTS BOOK,CASH DISBURSEMENT BOOK,JOURNAL BOOK,CURRENT TRANSACTIONS,ENDING TRIAL BALANCE'],
         ]);
 
         $period = request('period');
@@ -11966,7 +11966,7 @@ class ModuleController extends Controller
                 if ($accountId && (int) $line->account_id !== $accountId) {
                     continue;
                 }
-                if (!in_array($column, ['BEGINNING BALANCE', 'ENDING TRIAL BALANCE'], true)
+                if (!in_array($column, ['BEGINNING BALANCE', 'ENDING TRIAL BALANCE', 'CURRENT TRANSACTIONS'], true)
                     && $line->book_column !== $column) {
                     continue;
                 }
@@ -12520,9 +12520,9 @@ class ModuleController extends Controller
                 'CASH DISBURSEMENT BOOK' => $disbursements,
                 'JOURNAL BOOK' => $journal,
                 'ENDING TRIAL BALANCE' => $ending,
-                'DEBIT' => max(0, $ending),
-                'CREDIT' => max(0, -$ending),
-                'TOTAL' => $opening + max(0, $ending) - max(0, -$ending),
+                'DEBIT' => max(0, $ending - $opening),
+                'CREDIT' => max(0, $opening - $ending),
+                'TOTAL' => $ending,
             ];
         })->all();
     }

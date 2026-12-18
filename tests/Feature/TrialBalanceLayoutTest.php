@@ -52,6 +52,10 @@ class TrialBalanceLayoutTest extends TestCase
                     $sign = $side === 0 ? 1 : -1;
                     $this->assertEquals($sign * $expected[0], $rows[$accountId]['BEGINNING BALANCE']);
                     $this->assertEquals($sign * $expected[1], $rows[$accountId]['ENDING TRIAL BALANCE']);
+                    $movement = $sign * ($expected[1] - $expected[0]);
+                    $this->assertEquals(max(0, $movement), $rows[$accountId]['DEBIT']);
+                    $this->assertEquals(max(0, -$movement), $rows[$accountId]['CREDIT']);
+                    $this->assertEquals($sign * $expected[1], $rows[$accountId]['TOTAL']);
                     if ($previous !== null) {
                         $this->assertEquals($previous[$accountId]['ENDING TRIAL BALANCE'], $rows[$accountId]['BEGINNING BALANCE']);
                     }
@@ -59,6 +63,9 @@ class TrialBalanceLayoutTest extends TestCase
                 $previous = $rows;
             }
         }
+        $this->getJson(route('erp.reports.trial-balance.drilldown', [
+            'period' => '2026-11', 'account_id' => $ids[0], 'column' => 'CURRENT TRANSACTIONS',
+        ]))->assertOk()->assertJson(['total' => -15])->assertJsonCount(2, 'entries');
         $export = $this->get(route('erp.reports.workbook-excel', ['report' => 'trial-balance', 'period' => '2026-11']))->assertOk();
         $path = $export->baseResponse->getFile()->getPathname();
         $zip = new \ZipArchive();
@@ -118,7 +125,7 @@ class TrialBalanceLayoutTest extends TestCase
                 ->assertOk()->assertSee('AS OF NOVEMBER 30, 2026')->assertDontSee('<th>SALES BOOK</th>', false);
             $data = $response->original->getData();
             $this->assertSame($columns, $data['activeReport']['columns']);
-            foreach ([[100, 125, 0], [-100, 0, 125], [50, 0, 50], [-50, 0, 0]] as $index => $expected) {
+            foreach ([[100, 25, 0], [-100, 0, 25], [50, 0, 100], [-50, 50, 0]] as $index => $expected) {
                 $row = collect($data['rows'])->firstWhere('__account_id', $ids[$index]);
                 $this->assertEquals($expected, [$row['BEGINNING BALANCE'], $row['DEBIT'], $row['CREDIT']]);
                 $this->assertEquals($expected[0] + $expected[1] - $expected[2], $row['TOTAL']);

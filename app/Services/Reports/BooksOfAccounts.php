@@ -226,9 +226,9 @@ class BooksOfAccounts
             // The receiving/payment bank takes priority over the receivable's bank.
             $paidBillBanks = in_array($sourceType, ['purchase_document', 'vendor_bill', 'bill'], true)
                 ? $billBanks->get($first->source_id, collect())->unique() : collect();
+            $accountBanks = $journalLines->map(function ($line) { return $this->bankName($line->account_name); })->filter()->unique();
             $journalBanks = $receivingBank ? collect([$this->bankName($receivingBank->bank_name)])
-                : ($paidBillBanks->isNotEmpty() ? $paidBillBanks
-                    : $journalLines->map(function ($line) { return $this->bankName($line->account_name); })->filter()->unique());
+                : ($accountBanks->isNotEmpty() ? $accountBanks : $paidBillBanks);
             if ($bank && !$journalBanks->contains($bank)) {
                 continue;
             }
@@ -280,7 +280,7 @@ class BooksOfAccounts
         foreach ($lines as $line) {
             $details = $billLines->get($line->source_id ?? null, collect());
             $isCandidate = isset($candidateHashes[spl_object_hash($line)]);
-            if (!$isCandidate || ($candidateCounts->get($line->journal_entry_id) !== 1) || $details->count() < 2) {
+            if (!$isCandidate || ($candidateCounts->get($line->journal_entry_id) !== 1) || $details->isEmpty()) {
                 $expanded->push($line);
                 continue;
             }

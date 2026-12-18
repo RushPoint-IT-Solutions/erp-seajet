@@ -128,7 +128,7 @@
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-4 no-print">
         <div>
             <h1 class="h3 fw-bold mb-1">Trial Balance</h1>
-            <p class="text-muted mb-0">Beginning balances and ending debit / credit balances by account. All amounts in PHP.</p>
+            <p class="text-muted mb-0">Previous balances and current month debit / credit movements by account. All amounts in PHP.</p>
         </div>
         <div class="d-flex flex-wrap gap-2">
             <a href="{{ route('erp.reports.index') }}" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Reports</a>
@@ -177,7 +177,7 @@
                                 @php($value = $row[$column] ?? '')
                                 <td class="{{ is_numeric($value) ? 'amount' : '' }}">
                                     @if(is_numeric($value) && abs((float) $value) >= .005 && $column !== 'TOTAL')
-                                        <button type="button" class="trial-amount-button no-print" data-trial-drilldown data-account-id="{{ $row['__account_id'] }}" data-account="{{ $row['ACCOUNT TITLES'] }}" data-column="{{ in_array($column, ['DEBIT', 'CREDIT'], true) ? 'ENDING TRIAL BALANCE' : $column }}">{{ $money($value) }}</button>
+                                        <button type="button" class="trial-amount-button no-print" data-trial-drilldown data-account-id="{{ $row['__account_id'] }}" data-account="{{ $row['ACCOUNT TITLES'] }}" data-column="{{ in_array($column, ['DEBIT', 'CREDIT'], true) ? 'CURRENT TRANSACTIONS' : $column }}">{{ $money($value) }}</button>
                                         <span class="d-none d-print-inline">{{ $money($value) }}</span>
                                     @else
                                         {{ is_numeric($value) && in_array($column, ['DEBIT', 'CREDIT'], true) ? '' : (is_numeric($value) ? $money($value) : $value) }}
