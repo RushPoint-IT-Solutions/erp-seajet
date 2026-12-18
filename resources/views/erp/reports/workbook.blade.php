@@ -205,6 +205,7 @@
             <div class="workbook-title">{{ $activeReport['title'] }}</div>
             @if(strpos($report, 'sales-') === 0)<div class="workbook-subtitle">CWT is recognized at collection in the Cash Receipts Book.</div>@endif
             @if(in_array($report, ['trial-balance', 'soa', 'transaction-detail-by-account'], true))<div class="workbook-subtitle">{{ request('bank') ?: 'All Banks' }} · Amounts in PHP</div>@endif
+            @if($report === 'trial-balance')<div class="small text-muted">Includes posted entries and approved, unposted vendor bills.</div>@endif
             @if($report === 'disbursement' || strpos($report, 'sales-') === 0 || strpos($report, 'crb-') === 0)
                 <div class="workbook-subtitle">All amounts in PHP. USD transactions use their recorded exchange rate.</div>
             @endif

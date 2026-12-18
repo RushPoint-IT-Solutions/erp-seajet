@@ -21,6 +21,8 @@ class TrialBalanceDrilldownTest extends TestCase
         Artisan::call('migrate:fresh', ['--seed' => true]);
         $this->seed(\SeaJetTestDataSeeder::class);
         $this->seed(\BillingReimbursementSampleSeeder::class);
+        // These tests isolate posted journals and imported balances.
+        DB::table('purchase_documents')->whereNull('journal_entry_id')->update(['status' => 'draft', 'approval_status' => 'For Approval']);
         $this->actingAsAdmin();
     }
 

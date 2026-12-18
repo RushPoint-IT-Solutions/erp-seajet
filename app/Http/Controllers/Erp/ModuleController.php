@@ -9,6 +9,7 @@ use App\Services\Accounting\PostingService;
 use App\Services\Audit\ActivityLogger;
 use App\Services\Reports\XlsxReportExporter;
 use App\Services\Reports\BooksOfAccounts;
+use App\Services\Reports\ApprovedBillPreview;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Services\Security\RbacService;
@@ -11962,7 +11963,10 @@ class ModuleController extends Controller
                 $query->whereBetween('journal_entries.journal_date', [$startDate, $endDate]);
             }
 
-            foreach (app(BooksOfAccounts::class)->annotate($query->get(), $this->defaultCompanyId(), $bank) as $line) {
+            $previewStart = $column === 'BEGINNING BALANCE' || $column === 'ENDING TRIAL BALANCE' ? null : $startDate;
+            $previewEnd = $column === 'BEGINNING BALANCE' ? date('Y-m-d', strtotime($startDate.' -1 day')) : $endDate;
+            $lines = $query->get()->merge(app(ApprovedBillPreview::class)->lines($this->defaultCompanyId(), $previewStart, $previewEnd));
+            foreach (app(BooksOfAccounts::class)->annotate($lines, $this->defaultCompanyId(), $bank) as $line) {
                 if ($accountId && (int) $line->account_id !== $accountId) {
                     continue;
                 }
@@ -11984,7 +11988,7 @@ class ModuleController extends Controller
                     'debit' => $debit,
                     'credit' => $credit,
                     'effect' => $debit - $credit,
-                    '_journal_id' => (int) $line->journal_entry_id,
+                    '_journal_id' => !empty($line->approved_preview) ? null : (int) $line->journal_entry_id,
                     '_source_type' => strtolower((string) $line->source_type),
                     '_source_id' => $line->source_id ? (int) $line->source_id : null,
                 ];
@@ -12484,14 +12488,14 @@ class ModuleController extends Controller
         }
 
         $beginningJournal = $startDate
-            ? $this->trialBalanceJournalMovements(null, date('Y-m-d', strtotime($startDate.' -1 day')), $normals, true)
+            ? $this->trialBalanceJournalMovements(null, date('Y-m-d', strtotime($startDate.' -1 day')), $normals, true, true)
             : [];
         $beginningDocuments = $startDate
             ? $this->trialBalanceDocumentMovements(null, date('Y-m-d', strtotime($startDate.' -1 day')), $accounts, $normals)
             : [];
         $beginningMovements = $this->mergeMovementMaps($beginningJournal, $this->flattenMovementsToTotal($beginningDocuments));
 
-        $periodJournal = $this->trialBalanceJournalMovements($startDate, $endDate, $normals, false);
+        $periodJournal = $this->trialBalanceJournalMovements($startDate, $endDate, $normals, false, true);
         $periodDocuments = $this->trialBalanceDocumentMovements($startDate, $endDate, $accounts, $normals);
         $periodMovements = $this->mergeMovementMaps($periodJournal, $periodDocuments);
 
@@ -12605,7 +12609,7 @@ class ModuleController extends Controller
         return $normal === 'credit' ? $credit - $debit : $debit - $credit;
     }
 
-    private function trialBalanceJournalMovements($startDate, $endDate, array $normals, $singleTotalColumn = false)
+    private function trialBalanceJournalMovements($startDate, $endDate, array $normals, $singleTotalColumn = false, $includeApproved = false)
     {
         if (!Schema::hasTable('journal_entry_lines') || !Schema::hasTable('journal_entries')) {
             return [];
@@ -12639,7 +12643,11 @@ class ModuleController extends Controller
         }
 
         $movements = [];
-        foreach (app(BooksOfAccounts::class)->annotate($query->get(), $this->defaultCompanyId(), $this->trialBalanceBank()) as $line) {
+        $lines = $query->get();
+        if ($includeApproved) {
+            $lines = $lines->merge(app(ApprovedBillPreview::class)->lines($this->defaultCompanyId(), $startDate, $endDate));
+        }
+        foreach (app(BooksOfAccounts::class)->annotate($lines, $this->defaultCompanyId(), $this->trialBalanceBank()) as $line) {
             $accountId = (int) $line->account_id;
             $column = $singleTotalColumn ? 'TOTAL' : $line->book_column;
             $amount = $this->trialBalanceSignedAmount($line->debit_total, $line->credit_total, $normals[$accountId] ?? 'debit');

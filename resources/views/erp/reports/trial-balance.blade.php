@@ -155,6 +155,7 @@
         <div class="trial-header">
             <div class="trial-company">{{ $companyName }}</div>
             <div class="trial-title">TRIAL BALANCE</div>
+            <div class="small text-muted">Includes posted entries and approved, unposted vendor bills.</div>
             <div class="trial-subtitle">AS OF {{ $periodLabel }}</div>
             <div class="trial-subtitle">{{ $bank ?: 'All Banks' }} · Amounts in PHP</div>
             @if($bank)<div class="small text-muted">Includes journals linked to this bank. Opening balances without a bank allocation are excluded.</div>@endif
